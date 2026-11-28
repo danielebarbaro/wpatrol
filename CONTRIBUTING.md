@@ -30,6 +30,15 @@ Proposals are weighed against what wpatrol promises:
   more than it helps;
 - one static binary, no dependencies on the server.
 
+## Tests
+
+Every change of behavior comes with tests in the same pull request: a new
+check or signature with cases that must match and legitimate code that must
+not, a fix with a test that fails without it. New readers of untrusted
+input (files or database values of a site) get a fuzz test. CI runs gofmt,
+go vet, the tests with the race detector, govulncheck and CodeQL on every
+pull request; a change is merged only when they pass.
+
 ## Development
 
 See the "Development" section of the [README](README.md).
