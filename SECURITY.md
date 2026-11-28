@@ -33,7 +33,12 @@ servers or sites.
 - Every release has a `checksums.txt` signed with minisign. The public key
   is built into wpatrol and into the installer, and `self-update` refuses a
   binary whose checksum or signature does not match.
+- Every published file also has a build provenance attestation (Sigstore,
+  stored on GitHub): `gh attestation verify <file> --repo encodia/wpatrol`
+  proves it was built by the release workflow of this repository from the
+  tagged commit. Every binary comes with a CycloneDX SBOM.
 - The signing key is available only to the release job, which runs on
   tags of `main` and needs the approval of a maintainer.
 - Workflow actions are pinned to a commit; dependencies are checked with
-  `govulncheck` and updated by Dependabot.
+  `govulncheck` and updated by Dependabot; OpenSSF Scorecard checks the
+  practices of the repository every week.

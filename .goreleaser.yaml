@@ -26,6 +26,16 @@ archives:
   - formats: [binary]
     name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
 
+# A CycloneDX SBOM of every binary, read from the build information Go
+# embeds in it: the modules actually compiled in, with their versions.
+sboms:
+  - id: binaries
+    artifacts: binary
+    documents:
+      - "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}.cdx.json"
+    cmd: go
+    args: ["run", "github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0", "bin", "-json", "-output", "$document", "$artifact"]
+
 checksum:
   name_template: checksums.txt
   algorithm: sha256
