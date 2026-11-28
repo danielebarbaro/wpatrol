@@ -1,5 +1,10 @@
 # wpatrol
 
+[![CI](https://github.com/encodia/wpatrol/actions/workflows/ci.yml/badge.svg)](https://github.com/encodia/wpatrol/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/encodia/wpatrol)](https://github.com/encodia/wpatrol/releases/latest)
+[![License](https://img.shields.io/github/license/encodia/wpatrol)](LICENSE)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/encodia/wpatrol/badge)](https://scorecard.dev/viewer/?uri=github.com/encodia/wpatrol)
+
 [English](README.md) · **Italiano**
 
 Strumento a riga di comando che trova le installazioni WordPress presenti su un server e le controlla alla ricerca di compromissioni e problemi di sicurezza, inviando avvisi via email e Discord.
@@ -72,6 +77,14 @@ sudo wpatrol self-update --version v0.2.0
 ```
 
 Ogni aggiornamento verifica la **firma minisign** di `checksums.txt` con la chiave pubblica incorporata nel binario, poi il checksum del binario. Una release non firmata con la chiave di wpatrol viene rifiutata, anche se qualcuno riuscisse a pubblicarla al posto giusto. La sostituzione è atomica e la versione precedente resta in `/usr/local/bin/wpatrol.prev`.
+
+**Verificare una release da sé.** Oltre alla firma minisign, ogni file di una release ha un'**attestazione di provenienza**, che dimostra che è stato compilato dal workflow di release di questo repository a partire dal commit del tag, e ogni binario ha uno **SBOM** CycloneDX (`wpatrol_linux_amd64.cdx.json`) con i moduli compilati al suo interno:
+
+```zsh
+gh attestation verify wpatrol_linux_amd64 --repo encodia/wpatrol
+minisign -Vm checksums.txt -P RWSXejvH8y0MDLwMms3qgy74abIGkhYX48eFJ3vnpaR8aBQYEDeqMHuL
+sha256sum -c --ignore-missing checksums.txt
+```
 
 ### Scansione giornaliera
 

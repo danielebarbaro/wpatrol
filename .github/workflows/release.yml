@@ -20,10 +20,13 @@ jobs:
     environment: release
     permissions:
       contents: write # create the release and upload its files
+      id-token: write # sign the provenance attestation (Sigstore)
+      attestations: write # store it on GitHub
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # Restores the test cache saved by CI (used by "go test")...
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -75,6 +78,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MINISIGN_KEY_FILE: ${{ runner.temp }}/minisign.key
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+
+      # Provenance of every published file (binaries, SBOMs, installer):
+      # anyone can check that it was built by this workflow from this
+      # repository with `gh attestation verify <file> --repo encodia/wpatrol`.
+      - name: Attest the build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
 
       # Transition from the former releases repository: servers installed
       # from it find the new release there, and from then on update from

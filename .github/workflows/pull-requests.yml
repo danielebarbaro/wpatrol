@@ -2,7 +2,7 @@ name: Pull requests
 
 # Contributions are welcome as issues, not yet as pull requests (see
 # CONTRIBUTING.md): pull requests from outside the project are closed with
-# a note. pull_request_target runs this workflow as it is on main, never the
+# a note. Dependabot's are not from outside. pull_request_target runs this workflow as it is on main, never the
 # code of the pull request, which is not checked out.
 on:
   pull_request_target:
@@ -13,7 +13,9 @@ permissions:
 
 jobs:
   close:
-    if: ${{ !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association) }}
+    if: >-
+      ${{ !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)
+      && github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     steps:
       - name: Close with a note
