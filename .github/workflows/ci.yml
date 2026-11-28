@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  pull_request:
+    paths-ignore: ["**.md"]
+
+permissions:
+  contents: read
+
+# A new push to the same branch or pull request cancels the run in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep in sync with release.yml: the exact version avoids a lookup and lets
+  # the binary be cached.
+  GORELEASER_VERSION: v2.20.0
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # The latest patch release: go.mod gives only the minimum, and
+          # release binaries must carry the latest fixes of the standard
+          # library.
+          go-version: "1.26.x"
+          check-latest: true
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: Vet
+        run: |
+          go vet ./...
+          # Type-check for the Mac used in development (no need to link a binary).
+          GOOS=darwin GOARCH=arm64 go vet ./...
+      - name: Test
+        run: go test -race ./...
+      - name: Known vulnerabilities (code, dependencies, standard library)
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  # Builds the release binaries exactly as the release does, with its own
+  # build cache: the release workflow restores it and skips recompiling.
+  release-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # The latest patch release: go.mod gives only the minimum, and
+          # release binaries must carry the latest fixes of the standard
+          # library.
+          go-version: "1.26.x"
+          check-latest: true
+          cache: false
+      - name: Go build cache (release flags)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          # The dependencies are what takes long to compile: one cache per
+          # set of dependencies, with the previous one as a fallback.
+          key: go-release-${{ runner.os }}-${{ hashFiles('go.sum', 'go.mod') }}
+          restore-keys: |
+            go-release-${{ runner.os }}-
+      - name: GoReleaser binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/goreleaser-checksum
+          key: goreleaser-${{ env.GORELEASER_VERSION }}-${{ runner.os }}
+      - name: Lint shell scripts
+        run: shellcheck -s sh install.sh dev/fixtures.sh
+      - name: Check the GoReleaser configuration
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: ${{ env.GORELEASER_VERSION }}
+          args: check
+      - name: Build the release binaries
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: ${{ env.GORELEASER_VERSION }}
+          args: build --snapshot --clean

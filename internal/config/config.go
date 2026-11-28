@@ -1,0 +1,549 @@
+// Package config loads wpatrol's configuration file.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bmatcuk/doublestar/v4"
+	"go.yaml.in/yaml/v3"
+
+	"github.com/encodia/wpatrol/internal/findings"
+)
+
+// DefaultPath is where the configuration is read from when --config is not
+// given and wpatrol runs as root.
+const DefaultPath = "/etc/wpatrol/config.yaml"
+
+// DefaultStateDir holds what wpatrol remembers between runs, as root.
+const DefaultStateDir = "/var/lib/wpatrol"
+
+// UserMode reports whether wpatrol runs as an ordinary user, on servers
+// where root is not available: the configuration and the state are then in
+// the user's home, and the sites searched are the user's. Replaced in tests.
+var UserMode = func() bool { return os.Geteuid() != 0 }
+
+// home returns the user's home directory ("" if unknown).
+func home() string {
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+// ConfigPath is the default configuration file: DefaultPath as root,
+// ~/.config/wpatrol/config.yaml as a user.
+func ConfigPath() string {
+	if UserMode() {
+		return filepath.Join(home(), ".config", "wpatrol", "config.yaml")
+	}
+	return DefaultPath
+}
+
+// StateDir is the default state directory: DefaultStateDir as root,
+// ~/.local/state/wpatrol as a user.
+func StateDir() string {
+	if UserMode() {
+		return filepath.Join(home(), ".local", "state", "wpatrol")
+	}
+	return DefaultStateDir
+}
+
+// DefaultRoots are the directories searched when none is configured: nil
+// (the discovery defaults) as root, the home directory as a user, whose
+// files are the only ones it can read.
+func DefaultRoots() []string {
+	if UserMode() {
+		return []string{home()}
+	}
+	return nil
+}
+
+// Config is the content of the configuration file.
+type Config struct {
+	// ServerName identifies this server in notifications (default: hostname).
+	ServerName string `yaml:"server_name"`
+	// Level decides what scans show and notify, from 1 (signs of an attack
+	// only) to 5 or "max" (everything); default 3.
+	Level     string    `yaml:"level"`
+	StateDir  string    `yaml:"state_dir"`
+	Discovery Discovery `yaml:"discovery"`
+	Notify    Notify    `yaml:"notify"`
+	// Ignore lists glob patterns of paths whose findings are not reported.
+	Ignore []string `yaml:"ignore"`
+	// Vulnerabilities configures the check of known vulnerabilities.
+	Vulnerabilities Vulnerabilities `yaml:"vulnerabilities"`
+	// HTTP configures the checks made through the web server.
+	HTTP HTTP `yaml:"http"`
+	// Events configures the log of scans and problems, for Wazuh and
+	// other collectors.
+	Events Events `yaml:"events"`
+	// Skip lists checks not run on some sites.
+	Skip []Skip `yaml:"skip"`
+
+	// Path is the file the configuration was read from ("" when none exists).
+	Path string `yaml:"-"`
+	// Warnings are non-fatal problems, e.g. a file readable by other users.
+	Warnings []string `yaml:"-"`
+}
+
+// Discovery mirrors the --root, --exclude and --max-depth flags.
+type Discovery struct {
+	Roots    []string `yaml:"roots"`
+	Exclude  []string `yaml:"exclude"`
+	MaxDepth int      `yaml:"max_depth"`
+}
+
+// Vulnerabilities configures the known-vulnerabilities check, which uses
+// the Wordfence Intelligence feed (a free API key is needed).
+type Vulnerabilities struct {
+	WordfenceAPIKey string `yaml:"wordfence_api_key"`
+}
+
+// HTTP configures the checks that ask the web server what it really serves.
+type HTTP struct {
+	// Enabled turns them on (default: off).
+	Enabled bool `yaml:"enabled"`
+	// ConnectTo sends the requests to this address (for example 127.0.0.1)
+	// instead of the one in DNS, keeping the name of the site.
+	ConnectTo string `yaml:"connect_to"`
+	// Probes adds xmlrpc.php and the enumeration of users (REST API,
+	// ?author=1), which fail2ban and firewall plugins take for an attack
+	// (default: off).
+	Probes bool `yaml:"probes"`
+}
+
+// Skip excludes a check on some sites, by name (as `wpatrol sites` shows
+// it) or by path (web root, project root or a directory above them).
+type Skip struct {
+	Check  string   `yaml:"check"`
+	Sites  []string `yaml:"sites"`
+	Reason string   `yaml:"reason"`
+}
+
+// CheckIDs are the checks that can be excluded (the IDs of every check).
+var CheckIDs = []string{
+	"core-integrity", "uploads-php", "content-malware", "plugin-integrity", "outdated", "sensitive-files",
+	"permissions", "hardening", "admin-users", "database", "db-health", "vulnerabilities", "http",
+}
+
+// Events writes a JSON event for every scan and for every problem that
+// appears or goes away.
+type Events struct {
+	// File is the events file, one JSON object per line ("" = none).
+	File string `yaml:"file"`
+	// Syslog also sends the events to the local syslog (journald).
+	Syslog bool `yaml:"syslog"`
+}
+
+// Enabled reports whether events are written anywhere.
+func (e Events) Enabled() bool { return e.File != "" || e.Syslog }
+
+// DefaultEventsFile is the suggested events file: /var/log/wpatrol as
+// root, the state directory as a user.
+func DefaultEventsFile() string {
+	if UserMode() {
+		return filepath.Join(StateDir(), "events.json")
+	}
+	return "/var/log/wpatrol/events.json"
+}
+
+// Notify configures notifications.
+type Notify struct {
+	// MinSeverity is the lowest severity that is notified, on top of the
+	// level (default: info, that is everything the level shows).
+	MinSeverity string `yaml:"min_severity"`
+	// ReportUnchecked notifies checks that could not run (default: true).
+	ReportUnchecked *bool `yaml:"report_unchecked"`
+	// UpdateCheck notifies once when a newer wpatrol release exists (default: true).
+	UpdateCheck *bool `yaml:"update_check"`
+	// Summary sends a status report per server: weekly (default), daily or off.
+	Summary string `yaml:"summary"`
+	// SummaryDay is the weekday of the weekly summary (default: monday).
+	SummaryDay string   `yaml:"summary_day"`
+	Discord    *Discord `yaml:"discord"`
+	Email      *Email   `yaml:"email"`
+	SES        *SES     `yaml:"ses"`
+}
+
+// SES sends notifications through the Amazon SES API. Without access keys
+// the standard AWS credential chain is used (on EC2: the instance role).
+type SES struct {
+	Region          string   `yaml:"region"`
+	From            string   `yaml:"from"`
+	To              []string `yaml:"to"`
+	AccessKeyID     string   `yaml:"access_key_id"`
+	SecretAccessKey string   `yaml:"secret_access_key"`
+}
+
+// Discord sends notifications to a Discord channel through a webhook.
+type Discord struct {
+	WebhookURL string `yaml:"webhook_url"`
+}
+
+// Email sends notifications through an SMTP server.
+type Email struct {
+	Host     string   `yaml:"host"`
+	Port     int      `yaml:"port"`
+	Username string   `yaml:"username"`
+	Password string   `yaml:"password"`
+	From     string   `yaml:"from"`
+	To       []string `yaml:"to"`
+	// Security is "starttls" (default), "tls" (implicit, usually port 465) or
+	// "none" (only for a local relay).
+	Security string `yaml:"security"`
+}
+
+// Load reads the configuration. With an empty path it reads ConfigPath() and
+// falls back to defaults when that file does not exist; an explicit path
+// must exist.
+func Load(path string) (*Config, error) {
+	explicit := path != ""
+	if !explicit {
+		path = ConfigPath()
+	}
+	cfg := &Config{}
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		dec := yaml.NewDecoder(bytes.NewReader(data))
+		dec.KnownFields(true) // a typo in a key is an error, not a silently ignored setting
+		// io.EOF means an empty file: defaults only.
+		if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		cfg.Path = path
+		if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0o077 != 0 && cfg.hasSecrets() {
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf(
+				"%s contains secrets and is readable by other users: run chmod 600 %s", path, path))
+		}
+	case errors.Is(err, fs.ErrNotExist) && !explicit:
+		// No configuration file: defaults only.
+	default:
+		return nil, err
+	}
+
+	cfg.applyDefaults()
+	if err := cfg.validate(); err != nil {
+		if cfg.Path != "" {
+			return nil, fmt.Errorf("%s: %w", cfg.Path, err)
+		}
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func (c *Config) applyDefaults() {
+	if c.ServerName == "" {
+		if h, err := os.Hostname(); err == nil {
+			c.ServerName = h
+		}
+	}
+	if c.StateDir == "" {
+		c.StateDir = StateDir()
+	}
+	if len(c.Discovery.Roots) == 0 {
+		c.Discovery.Roots = DefaultRoots()
+	}
+	if c.Level == "" {
+		c.Level = strconv.Itoa(findings.DefaultLevel)
+	}
+	if c.Notify.MinSeverity == "" {
+		c.Notify.MinSeverity = "info"
+	}
+	if c.Notify.ReportUnchecked == nil {
+		yes := true
+		c.Notify.ReportUnchecked = &yes
+	}
+	if c.Notify.UpdateCheck == nil {
+		yes := true
+		c.Notify.UpdateCheck = &yes
+	}
+	if c.Notify.Summary == "" {
+		c.Notify.Summary = "weekly"
+	}
+	if c.Notify.SummaryDay == "" {
+		c.Notify.SummaryDay = "monday"
+	}
+	c.Notify.Summary = strings.ToLower(c.Notify.Summary)
+	c.Notify.SummaryDay = strings.ToLower(c.Notify.SummaryDay)
+	if e := c.Notify.Email; e != nil {
+		if e.Security == "" {
+			e.Security = "starttls"
+		}
+		if e.Port == 0 {
+			if e.Security == "tls" {
+				e.Port = 465
+			} else {
+				e.Port = 587
+			}
+		}
+	}
+}
+
+func (c *Config) validate() error {
+	switch c.Notify.Summary {
+	case "weekly", "daily", "off":
+	default:
+		return fmt.Errorf("notify.summary: %q is not one of weekly, daily, off", c.Notify.Summary)
+	}
+	if _, ok := weekdays[c.Notify.SummaryDay]; !ok {
+		return fmt.Errorf("notify.summary_day: %q is not a weekday (monday ... sunday)", c.Notify.SummaryDay)
+	}
+	for _, p := range c.Ignore {
+		if strings.TrimSpace(p) == "" || !doublestar.ValidatePattern(p) {
+			return fmt.Errorf("ignore: invalid pattern %q", p)
+		}
+	}
+	if _, err := findings.ParseLevel(c.Level); err != nil {
+		return fmt.Errorf("level: %w", err)
+	}
+	if _, err := findings.ParseSeverity(c.Notify.MinSeverity); err != nil {
+		return fmt.Errorf("notify.min_severity: %w", err)
+	}
+	if t := c.HTTP.ConnectTo; t != "" && (strings.ContainsAny(t, " /") || strings.Count(t, ":") == 1) {
+		return fmt.Errorf("http.connect_to: %q must be an address or a host name, without port", t)
+	}
+	for i, sk := range c.Skip {
+		known := false
+		for _, id := range CheckIDs {
+			known = known || id == sk.Check
+		}
+		switch {
+		case !known:
+			return fmt.Errorf("skip[%d].check: %q is not a check (one of: %s)", i, sk.Check, strings.Join(CheckIDs, ", "))
+		case len(sk.Sites) == 0:
+			return fmt.Errorf("skip[%d]: no sites for %s", i, sk.Check)
+		}
+		for _, site := range sk.Sites {
+			if strings.TrimSpace(site) == "" {
+				return fmt.Errorf("skip[%d].sites: empty site name", i)
+			}
+		}
+	}
+	if f := c.Events.File; f != "" && !filepath.IsAbs(f) {
+		return fmt.Errorf("events.file: %q must be an absolute path", f)
+	}
+	if d := c.Notify.Discord; d != nil {
+		u, err := url.Parse(d.WebhookURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return errors.New("notify.discord.webhook_url must be an https:// URL")
+		}
+	}
+	if e := c.Notify.Email; e != nil {
+		var missing []string
+		if e.Host == "" {
+			missing = append(missing, "host")
+		}
+		if e.From == "" {
+			missing = append(missing, "from")
+		}
+		if len(e.To) == 0 {
+			missing = append(missing, "to")
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("notify.email: missing %s", strings.Join(missing, ", "))
+		}
+		switch e.Security {
+		case "starttls", "tls", "none":
+		default:
+			return fmt.Errorf("notify.email.security: %q is not one of starttls, tls, none", e.Security)
+		}
+		if e.Security == "none" && e.Password != "" {
+			return errors.New("notify.email: refusing to send a password without encryption (security: none)")
+		}
+	}
+	if s := c.Notify.SES; s != nil {
+		var missing []string
+		if s.Region == "" {
+			missing = append(missing, "region")
+		}
+		if s.From == "" {
+			missing = append(missing, "from")
+		}
+		if len(s.To) == 0 {
+			missing = append(missing, "to")
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("notify.ses: missing %s", strings.Join(missing, ", "))
+		}
+		if (s.AccessKeyID == "") != (s.SecretAccessKey == "") {
+			return errors.New("notify.ses: set both access_key_id and secret_access_key, or neither to use the instance role")
+		}
+	}
+	return nil
+}
+
+func (c *Config) hasSecrets() bool {
+	return c.Notify.Discord != nil || c.Vulnerabilities.WordfenceAPIKey != "" ||
+		(c.Notify.Email != nil && c.Notify.Email.Password != "") ||
+		(c.Notify.SES != nil && c.Notify.SES.SecretAccessKey != "")
+}
+
+var weekdays = map[string]time.Weekday{
+	"sunday": time.Sunday, "monday": time.Monday, "tuesday": time.Tuesday, "wednesday": time.Wednesday,
+	"thursday": time.Thursday, "friday": time.Friday, "saturday": time.Saturday,
+}
+
+// SummaryWeekday returns the parsed notify.summary_day.
+func (c *Config) SummaryWeekday() time.Weekday { return weekdays[c.Notify.SummaryDay] }
+
+// LevelNumber returns the parsed level.
+func (c *Config) LevelNumber() int {
+	n, err := findings.ParseLevel(c.Level)
+	if err != nil {
+		return findings.DefaultLevel
+	}
+	return n
+}
+
+// MinSeverity returns the parsed notify.min_severity.
+func (c *Config) MinSeverity() findings.Severity {
+	s, _ := findings.ParseSeverity(c.Notify.MinSeverity)
+	return s
+}
+
+// Channels lists the configured notification channels.
+func (c *Config) Channels() []string {
+	var out []string
+	if c.Notify.Discord != nil {
+		out = append(out, "discord")
+	}
+	if c.Notify.Email != nil {
+		out = append(out, "email")
+	}
+	if c.Notify.SES != nil {
+		out = append(out, "ses")
+	}
+	return out
+}
+
+// Example returns a commented configuration file, printed by `wpatrol
+// config example`, with the paths of the current mode (root or user).
+func Example() string {
+	roots := "[/home, /var/www, /srv]"
+	if r := DefaultRoots(); r != nil {
+		roots = "[" + strings.Join(r, ", ") + "]"
+	}
+	return `# wpatrol configuration (` + ConfigPath() + `).
+# It contains secrets: keep it readable only by its owner (chmod 600).
+
+# Name of this server in notifications (default: the hostname).
+# server_name: web-01
+
+# Where wpatrol remembers which problems were already notified.
+# state_dir: ` + StateDir() + `
+
+discovery:
+  # Directories searched for WordPress installations.
+  roots: ` + roots + `
+  # Path prefixes to skip.
+  exclude: []
+  # max_depth: 8
+
+# Paths whose findings are not reported: files you have checked and know to
+# be legitimate. Glob patterns; without a leading "/" they match at any depth.
+# ignore:
+#   - wp-content/uploads/my-plugin-cache/**
+#   - /home/acme/webapps/shop/wp-content/uploads/legacy/tool.php
+
+# What scans show and notify, like the levels of PHPStan: each level adds
+# to the one before.
+#   1  signs of an attack (malware, modified files, new administrators…)
+#   2  + less certain signs, and what attackers can use now at high
+#      severity (known vulnerabilities, downloadable dumps…)
+#   3  + the rest of what attackers can use now (default)
+#   4  + hygiene (PHP out of support, abandoned plugins…) and low findings
+#      of the levels before
+#   5  everything, "max" too (missing 2FA, DISALLOW_FILE_EDIT, database
+#      maintenance…)
+# Checks that could not run are always shown. wpatrol scan --level N
+# overrides it for one scan.
+level: 3
+
+notify:
+  # Lowest severity notified, on top of the level: info (default, all that
+  # the level shows), low, medium, high, critical.
+  # min_severity: info
+  # Also notify checks that could not run (for example a network error).
+  report_unchecked: true
+  # Notify once when a newer wpatrol release is available.
+  update_check: true
+  # Status report of this server (wpatrol version, sites, open problems),
+  # sent by the first scheduled scan of the period: weekly, daily or off.
+  # If it stops arriving, wpatrol is not running on this server.
+  summary: weekly
+  summary_day: monday
+
+  # discord:
+  #   webhook_url: https://discord.com/api/webhooks/...
+
+  # email:
+  #   host: smtp.example.com
+  #   port: 587
+  #   security: starttls      # starttls, tls (port 465) or none (local relay only)
+  #   username: wpatrol@example.com
+  #   password: secret
+  #   from: wpatrol@example.com
+  #   to: [you@example.com]
+
+  # Amazon SES (API, no SMTP). The sender must be a verified identity.
+  # Without access keys the AWS credential chain is used: on EC2 attach an
+  # instance role allowed to call ses:SendEmail and no secret is stored here.
+  # ses:
+  #   region: eu-south-1
+  #   from: wpatrol@example.com
+  #   to: [you@example.com]
+  #   access_key_id: AKIA...
+  #   secret_access_key: ...
+
+# Known vulnerabilities of the core, plugins and themes installed, from the
+# Wordfence Intelligence feed. The API key is free: create an account on
+# wordfence.com and generate it in the Wordfence Intelligence section.
+# Without a key this check does not run.
+# vulnerabilities:
+#   wordfence_api_key: ...
+
+# Checks not run on some sites, for known reasons (a database reachable
+# only from containers, credentials in the environment of PHP-FPM). Sites
+# by name, as ` + "`wpatrol sites`" + ` shows them, or by path. Scans list them
+# as excluded.
+# skip:
+#   - check: admin-users
+#     sites: [docker-site, /home/acme/webapps/legacy]
+#     reason: database reachable only from the containers
+
+# Log of the scans and of the problems that appear or go away, one JSON
+# object per line: for Wazuh (localfile with log_format json) and other
+# collectors. Every severity is written, not only the notified ones. The
+# file is rotated at 10 MB (3 old copies are kept).
+# events:
+#   file: ` + DefaultEventsFile() + `
+#   # Also send the events to syslog/journald (tag wpatrol).
+#   syslog: false
+
+# Ask the web server what it really serves: whether the dumps, backups and
+# logs found are downloadable (their severity is raised, or lowered when the
+# server denies them), PHP in uploads, directory listing. A few GET requests
+# per site, to the address of the site (home). Off by default.
+# The requests come from this server: for the sites it hosts, from its own
+# public address. Add that address to ignoreip in fail2ban (and to the
+# allowed addresses of firewall plugins), or use connect_to: 127.0.0.1.
+# http:
+#   enabled: true
+#   # Send the requests to this server instead of the address in DNS
+#   # (for example to skip a CDN); the site name is kept for TLS.
+#   # connect_to: 127.0.0.1
+#   # Also check XML-RPC and whether user names can be listed (REST API,
+#   # ?author=1). fail2ban filters and firewall plugins take these
+#   # requests for an attack and can ban this server's address.
+#   # probes: false
+`
+}

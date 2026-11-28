@@ -1,0 +1,828 @@
+# wpatrol
+
+[English](README.md) · **Italiano**
+
+Strumento a riga di comando che trova le installazioni WordPress presenti su un server e le controlla alla ricerca di compromissioni e problemi di sicurezza, inviando avvisi via email e Discord.
+
+> **Stato:** in sviluppo attivo, prima della versione 1.0. Configurazione e output possono ancora cambiare tra una versione e l'altra: le note di ogni release lo indicano.
+
+## Principi
+
+- **Non esegue mai il codice dei siti.** wpatrol non carica WordPress, non usa WP-CLI e non esegue `wp-config.php`: legge i file come testo. Un sito compromesso non deve poter influenzare il controllo.
+- **Nel database legge soltanto.** Per controllare gli amministratori si collega al database del sito con le credenziali della sua configurazione, in una sessione in sola lettura: esegue solo `SELECT`, e il server rifiuta comunque qualunque scrittura.
+- **Dichiara cosa non ha potuto controllare.** Percorsi non leggibili, configurazioni non trovate e controlli non eseguibili vengono sempre riportati, mai saltati in silenzio.
+- **Un solo binario statico.** Nessuna dipendenza da installare sul server: funziona sulle principali distribuzioni Linux, su amd64 e arm64.
+
+## Installazione
+
+```zsh
+curl -fsSL https://github.com/encodia/wpatrol/releases/latest/download/install.sh | sudo sh -s -- --timezone Europe/Rome
+```
+
+L'installer:
+1. scarica il binario per l'architettura del server (amd64 o arm64) dalle release pubbliche;
+2. lo verifica con i checksum SHA-256 pubblicati, e anche con la firma minisign se sul server è installato il comando `minisign`;
+3. lo installa in `/usr/local/bin/wpatrol`;
+4. crea `/etc/wpatrol/config.yaml` (permessi 600) se non esiste già;
+5. installa la scansione giornaliera.
+
+Opzioni (da passare dopo `sh -s --`):
+
+| Opzione | Significato |
+|---|---|
+| `--times 05:00,14:00` | Orari della scansione giornaliera (default 05:00 e 14:00) |
+| `--timezone Europe/Rome` | Fuso orario degli orari; senza, vale quello del server |
+| `--version v0.2.0` | Installa una versione specifica |
+| `--no-schedule` | Non installa la scansione giornaliera |
+| `--uninstall` | Rimuove wpatrol e la pianificazione, mantenendo configurazione e stato (vedi [Disinstallazione](#disinstallazione)) |
+| `--uninstall --purge` | Rimuove anche configurazione e stato (`/etc/wpatrol` e `/var/lib/wpatrol`) |
+
+Dopo l'installazione: inserisci i canali di notifica in `/etc/wpatrol/config.yaml`, poi esegui `wpatrol notify test` e `wpatrol scan`.
+
+### Senza sudo
+
+Sui server dove non puoi usare `sudo` basta lo stesso comando senza `sudo`:
+
+```zsh
+curl -fsSL https://github.com/encodia/wpatrol/releases/latest/download/install.sh | sh -s -- --timezone Europe/Rome
+```
+
+wpatrol si installa per il tuo utente e, quando non gira come root, usa da solo questi percorsi (senza bisogno di `--config`):
+
+| | come root | come utente |
+|---|---|---|
+| Programma | `/usr/local/bin/wpatrol` | `~/.local/bin/wpatrol` |
+| Configurazione | `/etc/wpatrol/config.yaml` | `~/.config/wpatrol/config.yaml` |
+| Stato e cache | `/var/lib/wpatrol` | `~/.local/state/wpatrol` |
+| Cartelle in cui cercare i siti | `/home`, `/var/www`, `/srv` | la tua home |
+| Scansione giornaliera | timer systemd | il tuo crontab |
+
+Opzioni, aggiornamenti (`wpatrol self-update`) e comandi sono gli stessi. Se `~/.local/bin` non è nel `PATH`, l'installer mostra la riga da aggiungere a `~/.zshrc`. Differenze da tenere presenti:
+- **vengono controllati solo i file che il tuo utente può leggere**. Le cartelle di altri utenti, se le indichi in `discovery.roots`, risultano "not scanned (permission denied)";
+- non ci sono i limiti di CPU e memoria di systemd. La scansione gira comunque con priorità minima di CPU (`nice`) e, dove c'è `ionice`, di disco;
+- l'output dell'ultima scansione pianificata è in `~/.local/state/wpatrol/last-scan.txt`, sovrascritto a ogni esecuzione. `wpatrol schedule status` mostra le righe nel crontab e l'ora dell'ultima esecuzione.
+
+### Aggiornamento
+
+```zsh
+sudo wpatrol self-update            # installa l'ultima versione, se più recente
+sudo wpatrol self-update --check    # dice solo se c'è un aggiornamento (codice di uscita 1 se c'è)
+sudo wpatrol self-update --rollback # torna alla versione precedente
+sudo wpatrol self-update --version v0.2.0
+```
+
+Ogni aggiornamento verifica la **firma minisign** di `checksums.txt` con la chiave pubblica incorporata nel binario, poi il checksum del binario. Una release non firmata con la chiave di wpatrol viene rifiutata, anche se qualcuno riuscisse a pubblicarla al posto giusto. La sostituzione è atomica e la versione precedente resta in `/usr/local/bin/wpatrol.prev`.
+
+### Scansione giornaliera
+
+```zsh
+sudo wpatrol schedule install --times 05:00,14:00 --timezone Europe/Rome
+sudo wpatrol schedule status    # prossime esecuzioni ed esito dell'ultima
+sudo wpatrol schedule remove
+journalctl -u wpatrol           # log delle scansioni (systemd)
+journalctl -u wpatrol-feed      # log degli aggiornamenti del feed
+```
+
+Con systemd vengono installati `wpatrol.service` e `wpatrol.timer`, più `wpatrol-feed.service` e `wpatrol-feed.timer` per l'aggiornamento orario del feed delle vulnerabilità (vedi [Vulnerabilità note](#vulnerabilità-note)). Rilanciando `wpatrol schedule install` senza `--times` e `--timezone` gli orari già installati restano quelli. Il servizio della scansione esegue `wpatrol scan --notify` facendo il possibile per non disturbare i siti:
+- priorità minima di CPU e disco (`Nice=19`, I/O in classe idle), al massimo mezzo core (`CPUQuota=50%`) e 512 MB di memoria;
+- filesystem in sola lettura tranne `/var/lib/wpatrol`, nessun privilegio oltre alla lettura dei file;
+- se il server era spento all'orario previsto, la scansione parte all'avvio successivo.
+
+Il codice di uscita 1 (problemi trovati) non è un errore. Il 2 (controlli non eseguiti, notifiche non inviate) marca il servizio come fallito ed è visibile con `systemctl --failed`.
+
+Senza systemd viene scritto `/etc/cron.d/wpatrol`, con l'output inviato a syslog. Da utente, senza root, le righe vengono aggiunte al tuo crontab tra due commenti `# BEGIN wpatrol` / `# END wpatrol`. Le altre righe del crontab non vengono toccate.
+
+**Fuso orario con cron.** cron non gestisce i fusi orari. Se `--timezone` è diverso da quello del server, wpatrol scrive due righe per ogni orario, una per l'ora solare e una per l'ora legale. Per esempio, con il server in UTC, le 05:00 di Roma diventano le 03:00 e le 04:00. La scansione partita all'ora sbagliata esce subito senza fare nulla, quindi la scansione parte sempre all'ora giusta, anche dopo il cambio dell'ora.
+
+**Quanto pesa una scansione.** Misure fatte con la cache del disco già calda:
+- un sito con 302.400 file in `uploads` (1,3 GB): 2,2 secondi e 23 MB di memoria;
+- 6 siti completi: 1,7 secondi.
+
+Per ogni sito vengono letti per intero i file del core (circa 3.300 file, 100 MB) e solo i primi 1024 byte di ogni file in `uploads`. Su un server reale, con la cache fredda, conta soprattutto l'I/O del disco; la priorità idle lascia comunque la precedenza ai siti.
+
+### Disinstallazione
+
+Per togliere wpatrol da un server, con configurazione, stato e scansioni pianificate:
+
+```zsh
+curl -fsSL https://github.com/encodia/wpatrol/releases/latest/download/install.sh | sudo sh -s -- --uninstall --purge
+```
+
+Sui server senza `sudo` è lo stesso comando, senza `sudo`. Funziona anche se il programma è già stato cancellato a mano.
+
+Cosa viene rimosso:
+
+| | come root | come utente |
+|---|---|---|
+| Scansione pianificata | timer e servizi systemd della scansione e del feed (fermati e disabilitati), gli override creati con `systemctl edit` (`wpatrol.service.d/`), oppure `/etc/cron.d/wpatrol`. Lo stato "failed" dell'ultima esecuzione viene azzerato, così un monitoraggio come Prometheus/Grafana smette di segnalarlo | il blocco `# BEGIN wpatrol` … `# END wpatrol` del crontab; le altre righe restano |
+| Programma | `/usr/local/bin/wpatrol` e la versione precedente `wpatrol.prev` | `~/.local/bin/wpatrol` e `wpatrol.prev` |
+| Configurazione (solo con `--purge`) | `/etc/wpatrol` | `~/.config/wpatrol` |
+| Stato (solo con `--purge`) | `/var/lib/wpatrol`: problemi già notificati, cache, amministratori approvati (`admins.json`, con login ed email) | `~/.local/state/wpatrol` |
+| Eventi (solo con `--purge`) | `/var/log/wpatrol` (un file eventi messo altrove va cancellato a mano) | nella cartella dello stato |
+
+Senza `--purge` configurazione e stato restano sul server. Serve per reinstallare wpatrol più avanti senza rifare la configurazione e senza ricevere di nuovo le notifiche già inviate.
+
+**Fuori dal server**, se il server non deve più inviare notifiche:
+- su Discord cancella il webhook usato solo da quel server (Impostazioni del canale → Integrazioni → Webhook);
+- per Amazon SES con chiavi di accesso, disattiva o cancella le chiavi dell'utente IAM dedicato a quel server;
+- se il server non c'è più, aspettati che non arrivi più il suo riepilogo settimanale: è normale.
+
+**A mano**, senza l'installer:
+
+```zsh
+sudo wpatrol schedule remove                 # timer/servizio systemd o voce cron
+sudo rm -rf /etc/systemd/system/wpatrol.service.d && sudo systemctl daemon-reload
+sudo rm -f /usr/local/bin/wpatrol /usr/local/bin/wpatrol.prev
+sudo rm -rf /etc/wpatrol /var/lib/wpatrol /var/log/wpatrol   # configurazione, stato, eventi
+```
+
+## Utilizzo
+
+```zsh
+# Elenca le installazioni WordPress trovate (default: /home, /var/www, /srv)
+sudo wpatrol sites
+
+# Cerca solo in alcune cartelle, escludendone altre
+sudo wpatrol sites --root /home --exclude /home/backup
+
+# Output JSON
+sudo wpatrol sites --json
+
+# Scansione di tutte le installazioni trovate
+sudo wpatrol scan
+sudo wpatrol scan --json
+
+# Scansione con invio dei problemi nuovi ai canali configurati
+sudo wpatrol scan --notify
+
+# Approvare le modifiche legittime segnalate (amministratori, indirizzi del
+# sito, eventi cron nuovi dei mu-plugin, file di plugin e temi premium o
+# custom): mostra tutto e chiede conferma
+sudo wpatrol approve shop-example-com
+sudo wpatrol approve --all
+
+# Amministratori di ogni sito
+sudo wpatrol admins list
+
+wpatrol version
+```
+
+Va eseguito come root per poter leggere i file di tutti gli utenti.
+
+### Colori ed emoji
+
+Nel terminale l'output è colorato e usa le emoji per la gravità: 🔴 critical, 🟠 high, 🟡 medium, 🔵 low, ⚪ info, ⚠️ per i controlli non eseguiti e ✅ quando non c'è nulla da segnalare.
+
+Quando l'output non va a un terminale (log di systemd, cron, pipe, file) wpatrol scrive testo semplice, senza colori né emoji. Si può forzare con `--color always` o `--color never`; la variabile d'ambiente `NO_COLOR` disattiva i colori.
+
+### Codici di uscita
+
+| Codice | Significato |
+|---|---|
+| 0 | Scansione completata, niente da segnalare |
+| 1 | Scansione completata, problemi segnalati al livello scelto |
+| 2 | Nessun problema trovato ma alcuni controlli non sono stati eseguiti, invio delle notifiche fallito, oppure errore di wpatrol |
+
+### Livelli
+
+Come in PHPStan, un **livello** decide cosa la scansione mostra e notifica. Ogni livello aggiunge qualcosa al precedente. Il default è **3**:
+
+| Livello | Si aggiunge | Esempi |
+|---|---|---|
+| 1 | segni di compromissione high e critical | malware, file del core o dei plugin modificati, PHP in `uploads`, nuovo amministratore, `siteurl` cambiato, codice iniettato |
+| 2 | compromissione medium; esposizione high e critical | iframe nascosti e redirect nel database, hook cron nuovi nei mu-plugin; vulnerabilità gravi, dump e `.env` scaricabili, chiavi di esempio, `wp-config.php` leggibile da altri utenti, WordPress senza le correzioni di sicurezza |
+| 3 | esposizione medium | vulnerabilità medie, archivi nella web root, `.git` nella web root, debug visibile, `debug.log` nella web root |
+| 4 | igiene medium; compromissione ed esposizione low | PHP fuori supporto, plugin chiusi su wordpress.org (non per sicurezza), crescita insolita del database, backup protetti solo da `.htaccess` |
+| 5 o `max` | tutto | amministratori senza 2FA, `DISALLOW_FILE_EDIT`, plugin abbandonati, XML-RPC, salute del database, aggiornamenti disponibili |
+
+```yaml
+level: 3
+```
+
+```zsh
+wpatrol scan --level 1      # solo i segni di un attacco
+wpatrol scan --level max    # tutto
+```
+
+- **Categorie.** Ogni segnalazione ha una categoria, che insieme alla gravità decide il livello:
+  - **compromissione**: il sito è stato attaccato? (`core-integrity`, `uploads-php`, `content-malware`, `plugin-integrity`, `admin-users`, `database`);
+  - **esposizione**: chi attacca può usarla adesso? (`vulnerabilities`, `sensitive-files`, `permissions`, `hardening`, `http`, e da `outdated` WordPress senza le correzioni di sicurezza e i plugin chiusi per sicurezza);
+  - **igiene**: rende un attacco più facile? (`outdated`, 2FA, `DISALLOW_FILE_EDIT`, siti con lo stesso utente di sistema, XML-RPC, elenco degli utenti, crescita insolita del database);
+  - **manutenzione**: la salute del sito (`db-health`, plugin attivi mancanti su disco).
+
+  La categoria compare nel JSON e negli eventi.
+- **Livello indicato.** La scansione lo indica nella prima riga ("Checked 12 site(s) at level 3"). Le notifiche lo indicano in fondo: nel piè di pagina su Discord, nella firma dell'email.
+- **Fuori livello.** La scansione dice quante segnalazioni sono sotto il livello e non vengono mostrate; il riepilogo periodico ne riporta il numero. Il codice di uscita, le notifiche e il riepilogo periodico considerano solo quelle mostrate.
+- **Eventi.** Gli eventi per il SIEM contengono sempre tutto, indipendentemente dal livello: il filtro si fa lì.
+- **Controlli non riusciti.** I "non eseguito" si vedono a ogni livello: sono buchi nella copertura, non problemi del sito.
+- **Abbassare il livello.** Le segnalazioni già notificate che finiscono sotto il nuovo livello risultano risolte, una volta.
+
+## Controlli
+
+| Controllo | Cosa segnala | Gravità |
+|---|---|---|
+| `core-integrity` | File di WordPress modificati rispetto ai checksum ufficiali di wordpress.org (per versione e lingua) | critical per i PHP, high per i JavaScript, medium per gli altri |
+| | File PHP estranei in `wp-admin` e `wp-includes` | high |
+| | File PHP estranei nella cartella del core | high se il core è in una sottocartella (Bedrock, Radicle), medium nel layout classico |
+| | File PHP nella web root di Bedrock e Radicle (`web/`, `public/`) diversi da `index.php` e `wp-config.php` | high |
+| | File con nomi usati da malware noti in `wp-admin`/`wp-includes` (`wp-vcd.php`, `wp-tmp.php`, `wp-feed.php`, `class.wp.php` di WP-VCD) | critical |
+| | File mancanti in `wp-admin` e `wp-includes` (con l'indicazione se ne esiste una copia dal nome troncato; i `.txt` come `license.txt` sono ignorati) | medium |
+| | Copie con il nome troncato di file del core, lasciate da un'estrazione incompleta dell'archivio | low |
+| | Copie di backup di file del core (`load.php.orig`, `.bak`, `.old`…) | low |
+| `uploads-php` | Codice PHP nascosto in file con altre estensioni (il classico finto `.ico`) | critical |
+| | File PHP nella cartella `uploads` | high |
+| | `.user.ini` o `php.ini` in `uploads`; `.htaccess` che abilita l'esecuzione di PHP (`AddType application/x-httpd-php` e simili; il blocco di Wordfence con `AddHandler cgi-script`, che invece la disabilita, non viene segnalato) | high |
+| | Nomi che nascondono un'estensione PHP (`foto.php.jpg`) | medium |
+| `core-integrity` | `.user.ini` o `php.ini` in `wp-admin`/`wp-includes` | high |
+| | `.htaccess` in `wp-admin`/`wp-includes` (spesso è una protezione aggiunta di proposito) | info |
+| `content-malware` | Firme di malware noti in temi, plugin, mu-plugins e negli altri file PHP di `wp-content` (esclusa `uploads`, che ha il suo controllo): WP-VCD, codice decodificato ed eseguito con `eval`, comandi presi dalla richiesta ed eseguiti, web shell (WSO, b374k, c99…), nomi di funzione nascosti con escape esadecimali, `include` di percorsi offuscati, `.htaccess` a lista bianca | critical |
+| | JavaScript iniettato nei file `.js` e `.php` di temi e plugin: NDSW/NDSJ, indirizzi nascosti come codici di carattere (Balada Injector), `<script` in base64, `eval(atob(…))`, skimmer di carte di credito | critical |
+| | Codice offuscato aggiunto in fondo a uno script, script caricati da un indirizzo IP, spam SEO (link nascosti verso farmacie e casinò, spam di scommesse "slot gacor", contenuti mostrati solo a Googlebot) | high (critical il cloaking per Googlebot) |
+| `plugin-integrity` | File di plugin e temi pubblicati su wordpress.org diversi dalla release ufficiale della versione installata | critical per i PHP, high per i JavaScript |
+| | File PHP aggiunti a plugin e temi di wordpress.org | high |
+| | Plugin e temi premium o sviluppati da voi, e mu-plugins: file PHP cambiati o aggiunti senza una nuova versione o un nuovo deploy | high (medium per i JavaScript) |
+| `outdated` | WordPress con correzioni di sicurezza non installate | high |
+| | Plugin chiusi su wordpress.org per un problema di sicurezza (per altri motivi: medium) | high |
+| | Versione di PHP del sito senza più correzioni di sicurezza (meno di 90 giorni alla fine: low) | medium |
+| | Plugin e temi non aggiornati dal loro autore da oltre due anni; WordPress all'ultima release di un ramo vecchio | low |
+| | Aggiornamenti disponibili di plugin e temi | info |
+| `sensitive-files` | Copie di `wp-config.php` servite come testo (`wp-config.php.bak`, `.old`, `.txt`, file `.swp` dell'editor…) e `.env` con password o chiavi nella web root | critical (high per le copie di `wp-config` senza credenziali, medium per i `.env` senza segreti) |
+| | Dump del database (`.sql`, `.sql.gz`, `.mysql`…) nella web root | high |
+| | Archivi (`.zip`, `.tar.gz`, `.7z`, `.wpress`…) nella web root, spesso backup dell'intero sito | medium |
+| | Backup dei plugin (UpdraftPlus, All-in-One WP Migration, Duplicator, BackWPup, WPvivid…) nelle loro cartelle dentro la web root, un finding per cartella | low |
+| | Dump e archivi nel progetto Bedrock/Radicle fuori dalla web root (non raggiungibili dal web) | low |
+| `database` | Indirizzo del sito (`home`) o di WordPress (`siteurl`) cambiato rispetto al riferimento approvato | high |
+| | Codice iniettato in opzioni, contenuti, dati dei page builder ed eventi cron: PHP malevolo, JavaScript offuscato, script da indirizzi IP | critical (PHP), high |
+| | Evento cron gestito da codice in `uploads` o tra i file di `wp-content` (fuori da plugin, temi e drop-in) | high |
+| | Nuovo evento cron gestito da un mu-plugin o da un drop-in (da approvare) | medium |
+| | Iframe nascosti, redirect che dipendono dal visitatore | medium |
+| | Plugin attivo che punta fuori dalla cartella dei plugin | high |
+| | Plugin attivo che non esiste più su disco | low |
+| `db-health` | Crescita insolita di utenti, articoli e pagine pubblicati, opzioni rispetto alla storia del sito | medium |
+| | Opzioni in autoload oltre 800 KB, transient scaduti accumulati, code di Action Scheduler piene, revisioni in eccesso, metadati orfani | low |
+| | Tabella cresciuta in modo insolito | info |
+| `vulnerabilities` | Versioni di core, plugin e temi con vulnerabilità note (feed di Wordfence Intelligence, serve una chiave API gratuita) | dal punteggio CVSS: critical ≥ 9, high ≥ 7, medium ≥ 4; un livello in meno per plugin e temi disattivati |
+| `permissions` | `wp-config.php` o `.env` leggibili da tutti gli utenti del server (e raggiungibili: le cartelle sopra sono attraversabili) | high con siti di più utenti, medium altrimenti |
+| | Configurazione leggibile da un gruppo condiviso con i siti di altri utenti | high |
+| | Cartelle e file PHP scrivibili da tutti (777, 666) | high (medium per gli altri file) |
+| | Più siti con lo stesso utente di sistema | low |
+| `hardening` | Chiavi segrete (salt) lasciate al valore di esempio; `allow_url_include` o `auto_prepend_file` sconosciuto in `.user.ini`/`php.ini` | high |
+| | Errori mostrati ai visitatori (`WP_DEBUG` senza `WP_DEBUG_DISPLAY` a false), `debug.log` nella web root, `.git`/`.svn`/`.hg` nella web root, chiavi segrete uguali a quelle di un altro sito, `display_errors` attivo | medium |
+| | `DISALLOW_FILE_EDIT` non impostato (editor di temi e plugin nella bacheca) | low |
+| `http` (opzionale) | File segnalati da `sensitive-files` e `hardening` scaricabili davvero: la gravità sale di un livello (almeno high); se il server web li nega scende a low | high, critical |
+| | Richieste di file `.php` in `uploads` passate a PHP, elenco delle cartelle attivo in `uploads` | medium |
+| | XML-RPC attivo, nomi utente elencabili (REST API, `?author=1`), solo con `http.probes` | low |
+| `admin-users` | Nuovo amministratore (creato o promosso), email o login di un amministratore cambiati, ruolo che ottiene permessi da amministratore. Restano segnalati finché non vengono approvati | high |
+| | Amministratore rimosso o declassato | medium |
+| | Nuova application password di un amministratore | high |
+| | Amministratori senza autenticazione a due fattori (Two Factor, Solid Security, WP 2FA, Wordfence Login Security) | low |
+| | Prima verifica di un sito: elenco degli amministratori registrati come riferimento, da controllare una volta | medium (una sola volta) |
+
+### Temi e plugin
+
+Il controllo `content-malware` cerca in temi e plugin **firme precise** di malware noti, non costrutti generici: `base64_decode` da solo, per esempio, è usato da moltissimi plugin legittimi e non viene segnalato. Su 15 dei plugin più diffusi (WooCommerce, Elementor, Yoast, Jetpack…, 540 MB, circa 24.000 file PHP) non dà alcun falso positivo.
+
+Oltre ai file PHP vengono controllati i file **`.js`** di temi e plugin, perché molte infezioni recenti iniettano JavaScript: redirect verso truffe, finti aggiornamenti del browser, skimmer che rubano le carte di credito dalle pagine di checkout di WooCommerce. Anche nei file PHP, che generano l'HTML, si cercano script iniettati e spam SEO:
+
+- **NDSW/NDSJ**: il loader che si accoda a tutti i `.js` di un sito (`if(typeof ndsw===undefined)…HttpClient`);
+- **indirizzi nascosti come codici di carattere**: `String.fromCharCode(104,116,116,112…)` e `chr(104).chr(116)…` compongono "http", tipico di Balada Injector;
+- **`<script` codificato in base64** e decodificato dove viene stampato; **`eval` di codice decodificato** (`atob`, `unescape`, `fromCharCode`);
+- **skimmer**: codice offuscato con javascript-obfuscator (nomi `_0x…` a decine) che nomina i campi della carta (`cardnumber`, `cvv`…) e invia dati con un'immagine o un beacon. I plugin di pagamento leggono gli stessi campi, ma in codice in chiaro;
+- **codice offuscato aggiunto in fondo** a uno script altrimenti in chiaro (high): le iniezioni si accodano ai file, mentre gli script che l'autore offusca lo sono dall'inizio;
+- **script caricati da un indirizzo IP** (high);
+- **spam SEO** (high): link nascosti (`display:none`, `left:-9999px`, `font-size:0`) verso farmacie, casinò e prestiti; lo spam di scommesse indonesiano ("slot gacor", "judi online", "togel"), le cui parole i siti legittimi non stampano mai; pagine che controllano se il visitatore è Googlebot e solo a lui mostrano contenuti scaricati da un altro sito (cloaking, critical).
+
+Le firme nuove sono state provate sui 50 plugin più installati di wordpress.org, sui plugin di pagamento di WooCommerce (Stripe, WooPayments, PayPal), sui principali antispam e su 10 temi (Astra, Kadence, GeneratePress, OceanWP, Blocksy, Neve, Hello Elementor, i temi Twenty…). In tutto sono quasi 39.000 file `.php` e `.js` e non danno alcun falso positivo. Le firme JavaScript non vengono cercate nel database, dove le iniezioni hanno già controlli propri.
+
+Per ripetere la prova su una cartella di plugin e temi scompattati: `WPATROL_CORPUS=/percorso go test ./internal/checks -run Corpus -v`. Ogni file che corrisponde a una firma fa fallire il test.
+
+- **Bedrock e Radicle**: oltre a `wp-content` (`web/app`, `public/content`) vengono controllate le cartelle del progetto con codice PHP fuori dalla web root: `app/`, `config/`, `resources/`, `routes/`, `bootstrap/` e `vendor/`. Per Radicle è essenziale, perché il codice del tema sta in `app/` e `resources/` e non nella cartella del tema. `storage/` (cache e viste compilate) resta esclusa. Su un progetto Bedrock reale con Acorn (i componenti di Laravel in `vendor/`, 15.000 file PHP) non dà falsi positivi.
+- Le cartelle dei plugin di sicurezza (Wordfence, Sucuri, NinjaFirewall…) non vengono controllate, perché contengono a loro volta firme di malware. Lo stesso vale per cache, log e cartelle di backup.
+- I file fino a 2 MB vengono letti per intero; quelli più grandi solo all'inizio e alla fine, dove di solito viene iniettato il codice.
+- **Cache dei risultati**: il risultato di ogni file viene salvato in `/var/lib/wpatrol/content-cache/` (un file per sito, caricato in memoria solo durante la scansione di quel sito, così la memoria usata dipende dal sito più grande e non dal numero di siti) e il file viene riletto solo se cambiano dimensione, data di modifica, *change time* o inode. Il *change time* non si può falsificare con `touch`, quindi un file modificato viene sempre riletto. Con i 15 plugin sopra, la prima scansione richiede circa 3 s e le successive circa 0,7 s.
+
+### Integrità di plugin e temi
+
+Il malware viene spesso aggiunto dentro file legittimi di plugin e temi, dove le firme non sempre lo trovano. Il controllo `plugin-integrity` confronta i file con un riferimento affidabile, come `core-integrity` fa per il core.
+
+**Plugin e temi pubblicati su wordpress.org.** Ogni file viene confrontato con la release ufficiale della versione installata: i checksum pubblicati da wordpress.org per i plugin, lo zip della versione per i temi.
+- PHP modificato: critical. JavaScript modificato: high (è dove finiscono gli skimmer di carte di credito). PHP aggiunto: high.
+- I file che i plugin scrivono nella loro cartella (cache, JSON, immagini) non vengono considerati.
+- Le copie incluse nel pacchetto di WordPress (Hello Dolly, Akismet, i temi predefiniti) possono differire dalla release del plugin: vengono riconosciute con i checksum del core.
+- I checksum ufficiali vengono messi in cache per versione, quindi le scansioni successive non li riscaricano.
+- Un plugin custom che usa lo stesso nome di uno pubblicato su wordpress.org viene riconosciuto (mancano la maggior parte dei file ufficiali) e trattato come custom.
+
+**Plugin e temi premium, custom e mu-plugins.** Senza una release pubblica, alla prima scansione wpatrol registra un **riferimento** dei loro file PHP e JavaScript. Da lì in poi segnala i file cambiati o aggiunti **senza una nuova versione e senza un nuovo deploy**: un aggiornamento (cambia la versione) e un deploy con Deployer o Capistrano (cambia la release) rinnovano il riferimento da soli. Per le modifiche legittime fatte in altro modo (per esempio un plugin custom aggiornato con `git pull` senza cambiare versione):
+
+```zsh
+sudo wpatrol approve <sito>     # mostra tutto ciò che è in attesa e chiede conferma
+sudo wpatrol approve --all --yes
+```
+
+(`wpatrol integrity approve` fa lo stesso solo per plugin e temi.)
+
+Su 15 dei plugin più diffusi e un tema predefinito, installati dagli zip ufficiali, il controllo non dà falsi positivi. La prima scansione richiede circa 2 secondi, le successive circa 1 secondo grazie alla cache degli hash.
+
+### Permessi e isolamento tra siti
+
+Su un server con molti siti il primo sito compromesso arriva agli altri se i permessi lo consentono. Il controllo `permissions` legge solo i metadati dei file e giudica l'accesso come fa il kernel. Un `wp-config.php` con permessi 644 conta solo se **tutte le cartelle sopra** possono essere attraversate dagli altri utenti: con la home dell'utente a 750, per esempio, il file non è raggiungibile e non viene segnalato.
+
+- **Configurazione leggibile da tutti** (`wp-config.php`, `.env`): contiene la password del database. È high quando sul server ci sono siti di più utenti, perché un sito compromesso legge le password degli altri, e medium altrimenti. Soluzione: `chmod 640`, o 600 se PHP gira con lo stesso utente del file (come su RunCloud).
+- **Gruppo condiviso:** configurazione leggibile da un gruppo (per esempio `www-data`) usato anche dalle configurazioni di siti di altri utenti: high.
+- **Scrivibili da tutti:** cartelle 777 e file PHP 666 dentro il sito (compresa `uploads`, anche se collegata a `shared/`): high. Chiunque sul server può aggiungere o cambiare codice.
+- **Siti con lo stesso utente di sistema:** low, solo per informazione. Tra loro non c'è isolamento, quindi è una scelta da fare consapevolmente, per esempio separando siti di clienti diversi.
+
+### Configurazione di WordPress
+
+Il controllo `hardening` legge la configurazione come testo, con la stessa logica usata per le credenziali del database. Per Bedrock e Radicle legge `config/application.php` e poi il file dell'ambiente indicato da `WP_ENV` (`production` se manca), le cui impostazioni prevalgono, come fa Bedrock. Segnala:
+
+- **chiavi segrete** (`AUTH_KEY`, `NONCE_SALT`…) lasciate al valore di esempio (`put your unique phrase here`, `generateme` del `.env` di Bedrock): chiunque può falsificare i cookie di login. È high. Chiavi **uguali a quelle di un altro sito** del server, tipiche di una configurazione copiata: medium;
+- **errori mostrati ai visitatori:** `WP_DEBUG` attivo senza `WP_DEBUG_DISPLAY` a false, perché WordPress li mostra per default. Rivelano percorsi e dettagli del sito: medium;
+- **`debug.log` nella web root:** si scarica dal browser e contiene percorsi, query e a volte dati personali: medium;
+- **`.git`, `.svn`, `.hg` nella web root:** codice e storia scaricabili se il server web non li blocca: medium;
+- **`.user.ini`/`php.ini` nella web root** con `allow_url_include` attivo o un `auto_prepend_file` sconosciuto (un modo noto per tenere attivo un malware; quello del firewall di Wordfence è riconosciuto): high. `display_errors` attivo: medium;
+- **`DISALLOW_FILE_EDIT` non impostato:** chi ottiene un account amministratore può scrivere PHP dall'editor di temi e plugin della bacheca. È low. Bedrock lo imposta già.
+
+### Database
+
+Molti attacchi non lasciano file: modificano il database. Il controllo `database` si collega come `admin-users`, in sola lettura e con le credenziali della configurazione del sito, e cerca:
+
+- **Indirizzi del sito cambiati.** `home` (dove vanno i visitatori) e `siteurl` (dove sta WordPress), di ogni sito e sottosito, confrontati con un riferimento registrato alla prima scansione. Cambiarli è il modo più rapido per dirottare un sito verso quello dell'attaccante. Un cambio legittimo (nuovo dominio, passaggio a HTTPS) si approva con `wpatrol approve <sito>`.
+- **Codice iniettato** nelle opzioni (widget, impostazioni dei temi, codici di tracciamento) e nei contenuti (articoli, pagine, prodotti). Le firme sono precise: JavaScript offuscato (`eval(atob(…))`, `document.write(unescape(…))`, codice "packed", nomi di variabili `_0x…` di javascript-obfuscator, lunghe sequenze di `String.fromCharCode`), script caricati da indirizzi IP, iframe nascosti, redirect che dipendono da referrer, user agent o cookie, e backdoor PHP salvate nelle opzioni (con le firme di `content-malware`). Google Analytics, Tag Manager (iframe nascosto compreso), pixel di Facebook, embed e widget di chat non vengono segnalati. Le cache (`_transient_*`), le revisioni e il cestino sono esclusi. Il database filtra già le righe candidate, quindi il controllo pesa poco anche su siti grandi.
+- **Dati dei page builder** in `postmeta`: Elementor (anche il Custom Code), Beaver Builder, Bricks, Oxygen, Breakdance, Themify, Cornerstone. Vengono lette solo le righe con le loro chiavi, grazie all'indice su `meta_key`: su WooCommerce `postmeta` conta milioni di righe, ma quelle dei page builder sono una per pagina. I dati in JSON (Elementor, Breakdance, Oxygen) vengono decodificati prima del controllo, perché lì l'HTML è scritto con gli escape. Divi e WPBakery salvano nel contenuto della pagina, già controllato.
+- **Eventi cron** (WP-Cron, l'opzione `cron`). Un malware può registrare un evento che lo reinstalla ogni ora dopo una pulizia. Gli hook dei plugin non sono dichiarati da nessuna parte, quindi wpatrol non li giudica: cerca il nome di ogni hook nei file PHP dei posti dove i plugin non stanno.
+  - Se l'hook compare in un file di `uploads` o tra i file della cartella `wp-content` che non sono drop-in, il problema è high, anche alla prima scansione.
+  - Se compare in un mu-plugin o in un drop-in (`object-cache.php`, `advanced-cache.php`…), è medium, ma solo quando l'hook è nuovo rispetto al riferimento. La prima scansione registra gli hook presenti; un hook nuovo e legittimo si approva con `wpatrol approve <sito>`.
+  - Un hook che non compare in nessun file non fa nulla, perché il plugin che lo gestiva non c'è più, e non viene segnalato.
+  - Negli argomenti degli eventi si cercano le stesse firme del codice iniettato.
+- **Plugin attivi sospetti.** Una voce di `active_plugins` che punta fuori dalla cartella dei plugin fa caricare a WordPress quel file a ogni richiesta: high. Un plugin attivo che non esiste più su disco è un residuo innocuo: low.
+
+Le segnalazioni sul codice iniettato indicano la riga (opzione o articolo) e un estratto: il codice va rimosso dal database, e va trovata la causa (di solito un plugin vulnerabile o una password rubata).
+
+Gli altri metadati (`postmeta` fuori dai page builder, `usermeta`, `termmeta`) non vengono controllati.
+
+### Salute del database
+
+Il controllo `db-health` misura il database a ogni scansione e confronta ogni sito con **la propria storia**, senza soglie fisse: lo stesso numero di utenti è normale per un negozio e anomalo per un blog. La storia, un campione al giorno per 60 giorni, sta nella cartella di stato (`db-history/`).
+
+**Segnali di sicurezza** (medium). Sono una crescita insolita in un giorno di:
+- utenti: registrazioni in massa da bot;
+- articoli e pagine pubblicati: spam SEO;
+- opzioni: malware o plugin difettosi.
+
+È insolita una crescita che supera il minimo (50 utenti, 50 articoli, 500 opzioni) e che è più di **5 volte la crescita giornaliera più alta delle ultime 4 settimane**. Si usa la più alta, non la media: i saldi, le campagne e gli import del mese scorso fanno parte del normale per quel sito. Il giorno dopo un import la soglia si alza di conseguenza.
+
+Il controllo inizia a giudicare dopo 7 giorni di storia. I giorni senza scansioni dividono la crescita. La segnalazione indica il giorno e ha lo stesso testo per tutte le scansioni di quel giorno: si riceve una notifica al giorno finché la crescita continua, poi si risolve da sola.
+
+**Salute** (low, categoria manutenzione: visibile solo al livello 5), con il rimedio:
+- opzioni in **autoload** oltre 800 KB, la soglia del Site Health di WordPress, con le tre più grandi;
+- più di 1.000 **transient scaduti**;
+- più di 100.000 azioni completate, fallite o annullate nella coda di **Action Scheduler** (WooCommerce);
+- più di 10.000 **revisioni**, oltre tre per articolo o pagina pubblicati;
+- più di 10.000 righe di `postmeta` o `commentmeta` **orfane**, cioè di contenuti cancellati. Questa query legge tutta la tabella, quindi gira una volta alla settimana e solo per tabelle fino a 3 milioni di righe.
+
+I numeri sono indicati per ordine di grandezza ("more than 10,000"), così una segnalazione non cambia a ogni scansione.
+
+**Tabelle** cresciute in modo insolito, più di 100 MB in un giorno con la stessa regola: info.
+
+**Carico.** Ogni scansione esegue conteggi su tabelle piccole (utenti, opzioni), un conteggio di `posts` per tipo e stato, coperto dall'indice, e una lettura di `information_schema`. Il resto di `postmeta` non viene letto. Il controllo si esclude per sito con [`skip`](#escludere-un-controllo-su-alcuni-siti).
+
+### Software obsoleto o abbandonato
+
+Anche senza vulnerabilità note, il software che non riceve più correzioni è un rischio. Il controllo `outdated` usa le API pubbliche di wordpress.org (risposte in cache per 20 ore nella cartella di stato) e la configurazione di PHP-FPM:
+
+- **WordPress con correzioni di sicurezza non installate** (es. 6.4.2 quando sul ramo 6.4 è uscita la 6.4.14): high, con la versione a cui aggiornare. L'ultima release di un ramo vecchio, che riceve ancora le correzioni, è low.
+- **Plugin chiusi su wordpress.org:** non riceveranno più aggiornamenti. È high se il motivo è un problema di sicurezza (spesso mai corretto), medium per gli altri motivi. Vanno rimossi o sostituiti.
+- **Plugin e temi abbandonati,** cioè non aggiornati dal loro autore da oltre due anni: low.
+- **Aggiornamenti disponibili:** un elenco per sito, informativo.
+- **PHP fuori supporto:** la versione che serve ogni sito si ricava dai pool PHP-FPM (RunCloud, Plesk, Debian/Ubuntu, Remi), dal nome del pool, dai percorsi che contiene o dall'utente. Una versione senza più correzioni di sicurezza è medium, una a meno di 90 giorni dalla fine è low. Le date di fine supporto sono quelle di php.net e vengono aggiornate con le release di wpatrol. Senza root i pool spesso non sono leggibili e il controllo di PHP salta in silenzio.
+
+I plugin e i temi premium non sono su wordpress.org e non vengono considerati, salvo dal controllo delle vulnerabilità.
+
+### Vulnerabilità note
+
+Il controllo `vulnerabilities` fa l'inventario di ogni sito (versione del core, plugin e temi con le versioni lette dalle loro intestazioni, come fa WordPress) e lo confronta con il feed delle vulnerabilità di **Wordfence Intelligence**.
+
+**Attivazione.** Il feed è gratuito ma richiede una chiave API: crea un account su wordfence.com e genera la chiave nella sezione Wordfence Intelligence, poi aggiungila alla configurazione:
+
+```yaml
+vulnerabilities:
+  wordfence_api_key: ...
+```
+
+Senza chiave il controllo non gira e la scansione lo ricorda con una nota.
+
+**Cosa segnala.** Una segnalazione per ogni plugin, tema o core vulnerabile, anche quando le vulnerabilità sono più di una. Riporta la più grave (titolo, CVE, punteggio CVSS), quante sono in tutto, la **versione da installare per correggerle tutte** e il link alla scheda su wordfence.com. Se una vulnerabilità non ha ancora una correzione, il messaggio dice di rimuovere o sostituire il plugin.
+- **Gravità** dal punteggio CVSS: critical da 9, high da 7, medium da 4 (e senza punteggio), low sotto.
+- **Plugin e temi disattivati** (se il database è leggibile, come per `admin-users`): un livello in meno, perché i loro file restano spesso raggiungibili dal web. Nei multisite non si abbassa la gravità.
+- Le versioni si confrontano come fa `version_compare` di PHP, verificato su migliaia di coppie, e si tiene conto delle correzioni portate su rami vecchi (es. il core 6.0.7).
+
+**Aggiornamento del feed, separato dalle scansioni.** Il feed pesa oltre 120 MB e Wordfence consente di scaricarlo **una volta ogni 30 minuti per chiave**. Per questo non viene scaricato durante le scansioni, che sugli stessi orari partono insieme su tutti i server, ma da un piccolo job orario installato da `wpatrol schedule install`:
+- il job (`wpatrol vulnerabilities update`) gira **ogni ora a un minuto diverso per ogni server**, ricavato dall'identificativo della macchina (`/etc/machine-id`), quindi i server si distribuiscono nell'ora da soli, senza configurazione;
+- scarica solo quando la copia ha più di un giorno, quindi quasi sempre non fa nulla. Ogni server scarica circa una volta al giorno: con un limite di 48 download al giorno per chiave, **la stessa chiave basta per decine di server**;
+- se Wordfence risponde 429 (un altro server con la stessa chiave ha appena scaricato), il job si annota l'ora indicata, intanto si usa la copia esistente (fino a una settimana) e riprova all'ora successiva. Non è un errore e il servizio non risulta "failed";
+- le scansioni usano la copia locale. Scaricano solo se il job non è installato o se il server non ha ancora nessuna copia.
+
+```zsh
+sudo wpatrol vulnerabilities update           # aggiorna adesso, se la copia ha più di un giorno
+sudo wpatrol vulnerabilities update --force   # scarica comunque (rispettando l'eventuale attesa)
+```
+
+**Feed e privacy.** Il feed viene scaricato al massimo una volta al giorno e tenuto in `vulnerabilities.gob` nella cartella di stato. Se il download fallisce si usa la copia esistente fino a una settimana. Il feed completo pesa oltre 100 MB, ma viene letto un record alla volta: la memoria usata resta intorno ai 30 MB. wpatrol **non invia a Wordfence nulla** sui siti: scarica l'intero feed e fa il confronto sul server. I dati sulle vulnerabilità sono di Wordfence Intelligence (Defiant Inc.), secondo le sue [condizioni d'uso](https://www.wordfence.com/wordfence-intelligence-terms-and-conditions/).
+
+### Amministratori
+
+Il controllo `admin-users` legge dal database gli utenti che possono prendere il controllo del sito e li confronta con un **riferimento approvato**.
+
+**Chi conta come amministratore.** Chi ha il ruolo `administrator`, e chiunque abbia, tramite il ruolo o direttamente, un permesso che consente di eseguire codice o di creare e promuovere utenti: `manage_options`, `edit_users`, `create_users`, `promote_users`, `install_plugins`, `upload_plugins`, `edit_plugins`, `activate_plugins`, `install_themes`, `upload_themes`, `edit_themes`, `edit_files`, `update_core`, `unfiltered_upload` e i permessi di rete dei multisite. Così viene scoperto anche chi dà a un ruolo innocuo i permessi di un amministratore senza creare amministratori nuovi. Gli shop manager di WooCommerce non vengono contati, perché WooCommerce permette loro di modificare solo i clienti. Il database mostra anche gli amministratori che un malware nasconde dalla lista utenti del pannello.
+
+**Multisite.** Vengono controllati i super amministratori della rete e gli amministratori di ogni sottosito, con i ruoli di ciascun sottosito. I sottositi cancellati sono esclusi. Come fa WordPress, un'installazione è multisite se la configurazione lo abilita (costante `MULTISITE` in `wp-config.php`, o in `config/application.php` per Bedrock e Radicle). Le tabelle del multisite rimaste nel database di un sito che in passato era una rete non contano.
+
+**Come funziona.**
+1. **Prima verifica:** gli amministratori attuali diventano il riferimento e arriva una segnalazione con il loro elenco, da controllare una volta. Spesso è già lì che si scoprono account dimenticati.
+2. **Modifiche:** ogni modifica (nuovo amministratore, email o login cambiati, ruolo con nuovi permessi, amministratore rimosso) diventa una segnalazione che indica il comando per approvarla. Viene notificata una volta sola, ma ricompare in ogni scansione e nel riepilogo finché non viene approvata.
+3. **Approvazione:** `wpatrol approve <sito>` (o `--all` per tutti i siti del server) mostra le differenze, chiede conferma (`--yes` per gli script) e registra la situazione attuale come nuovo riferimento, insieme alle altre modifiche in attesa (indirizzi del sito, plugin e temi). `wpatrol admins approve` fa lo stesso solo per gli amministratori.
+
+**Application password.** Un attaccante che entra come amministratore spesso si crea un'application password: dà accesso alle API REST senza la password e sopravvive al suo cambio. Le application password degli amministratori fanno parte del riferimento, e una nuova è high, con nome e data di creazione, finché non viene approvata. Quelle esistenti al primo controllo (o all'aggiornamento di wpatrol) entrano nel riferimento senza segnalazioni.
+
+**Autenticazione a due fattori.** Per ogni sito wpatrol elenca gli amministratori senza 2FA configurata con uno dei plugin riconosciuti: Two Factor, Solid Security, WP 2FA, Wordfence Login Security. È low, categoria igiene: si vede al livello 5. Con un altro plugin di 2FA la segnalazione è un falso positivo: si può nascondere con un pattern in `ignore`, oppure chiedere di aggiungere il plugin.
+
+Nei deploy con Deployer o Capistrano il riferimento resta valido da una release all'altra. I riferimenti sono in `admins.json` nella cartella di stato (`/var/lib/wpatrol`), con login ed email degli amministratori.
+
+Un'approvazione automatica per dominio email (es. "approva chi ha un indirizzo @miodominio") non c'è di proposito: WordPress non verifica le email, e chi crea un amministratore può dargli l'indirizzo che vuole.
+
+**Credenziali del database.** wpatrol le legge, senza eseguirle:
+- da `wp-config.php` (anche se sta una cartella sopra la web root), seguendo gli `include`/`require` con percorso fisso, come un file di segreti fuori dalla web root;
+- dal `.env` di Bedrock e Radicle (`DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PREFIX` oppure `DATABASE_URL`);
+- `getenv()` e `env()` vengono risolti con il `.env` accanto alla configurazione o nel progetto.
+
+Sono rispettati `$table_prefix`, `CUSTOM_USER_TABLE` e `CUSTOM_USER_META_TABLE`.
+
+`DB_HOST` si interpreta come fa PHP: `localhost` usa il socket (cercato nei percorsi standard di MySQL e MariaDB), poi `host:porta`, `host:/percorso/socket`, IPv6 tra parentesi quadre e il prefisso `p:`. La connessione è cifrata quando il server lo supporta, come richiedono i database gestiti dei provider cloud. Il certificato viene verificato se la configurazione indica una CA (`MYSQL_SSL_CA`), come fa WordPress.
+
+**Quando il controllo non può girare** lo dice, con il motivo, invece di saltare il sito:
+- credenziali prese da variabili d'ambiente del server web o di PHP-FPM;
+- configurazioni diverse per ambiente (`DB_NAME` definito più volte con valori diversi) o valori calcolati;
+- database non raggiungibile, per esempio un host visibile solo dai container Docker;
+- credenziali rifiutate;
+- HyperDB/LudicrousDB (configurazione in `db-config.php`) e SQLite non sono supportati.
+
+### Dump, archivi e copie della configurazione
+
+Tutto ciò che sta nella web root può essere scaricato dal browser, a meno che il server web non lo blocchi. Di default wpatrol non fa richieste HTTP ai siti, quindi non sa se un file è davvero raggiungibile: lo segnala in base al nome e alla posizione. I controlli HTTP opzionali lo verificano. I file vengono letti solo in due casi, per distinguere i casi gravi da quelli innocui: le copie di `wp-config.php` (per vedere se contengono `DB_PASSWORD`) e i `.sql` dentro plugin e temi.
+
+- **Plugin e temi** contengono spesso archivi (contenuti demo) e schemi `.sql` (LiteSpeed Cache, per esempio), quindi lì gli archivi sono ignorati e un `.sql` viene segnalato solo se è un dump vero. Si riconosce dall'intestazione di mysqldump, MariaDB, phpMyAdmin o Adminer, oppure dai nomi delle tabelle di WordPress, anche dentro un `.gz` o un `.bz2`. `vendor/`, `node_modules/`, cache e cartelle temporanee degli aggiornamenti sono escluse.
+- **In `uploads`** gli archivi vengono spesso caricati apposta per essere scaricati (un catalogo, un press kit), quindi vengono segnalati solo i formati dei programmi di backup (`.wpress`, `.jpa`, `.daf`) e gli archivi con nomi da backup (`backup`, `dump`, `db`, `sql`, `public_html`, `httpdocs`…, oppure esattamente `wordpress.zip`). Le cartelle in cui i plugin tengono gli archivi che distribuiscono non vengono considerate: i pacchetti di SatisPress (`satispress-*`) e i prodotti scaricabili di WooCommerce (`woocommerce_uploads`), Easy Digital Downloads (`edd`) e Download Monitor (`dlm_uploads`). I dump `.sql` sono segnalati sempre, ovunque.
+- **Cartelle dei plugin di backup**: si proteggono con un `.htaccess`, che però Apache legge e nginx ignora. Su nginx i backup sono scaricabili da chiunque indovini il nome. Il finding è low: si vede dal livello 4. Il rimedio migliore è salvare i backup su uno storage esterno (S3, Google Drive…) invece che sul server, oppure negare la cartella nella configurazione del server web.
+- I file compressi delle risorse web (`style.css.gz`, `sitemap.xml.gz`) e i modelli (`.env.example`) non vengono segnalati.
+- Una seconda installazione di WordPress in una sottocartella viene controllata come sito a sé.
+
+### Controlli HTTP (opzionali)
+
+Gli altri controlli giudicano i file dal nome e dalla posizione. Il controllo `http` chiede al server web cosa serve davvero. Un backup protetto da `.htaccess` è innocuo con Apache e scaricabile con nginx. Una regola di nginx può invece negare un file che sembra esposto. È disattivato di default; si attiva nella configurazione:
+
+```yaml
+http:
+  enabled: true
+  # connect_to: 127.0.0.1
+  # probes: false
+```
+
+Per ogni sito fa una ventina di richieste al massimo, una alla volta, tutte GET e nessuna che modifichi qualcosa. L'indirizzo è quello del sito principale (`home`, letto dal database):
+
+- **File segnalati** da `sensitive-files` (dump, archivi, copie della configurazione, `.env`, un file di ogni cartella di backup) e da `hardening` (`debug.log`, `.git/HEAD`). Si scaricano solo i primi 1024 byte. Se il server li serve, la gravità sale di un livello, almeno a high, e il messaggio dice dove si scaricano. Se li nega (403, 404, redirect, una pagina HTML al posto del file) scende a low: il file resta comunque una copia da togliere dal server. Le copie di `wp-config.php` contenenti la password non vengono richieste.
+- **PHP in `uploads`:** si richiede un file `.php` inesistente (nessun file viene creato). Se risponde PHP-FPM (`File not found.`, `No input file specified`), il server passa a PHP anche i file di `uploads`: un PHP caricato lì verrebbe eseguito. È medium. Se il server controlla l'esistenza del file prima di passarlo a PHP, la prova non dice nulla e non viene segnalato niente.
+- **Elenco delle cartelle** attivo su `uploads/`: medium.
+- **XML-RPC** attivo e **nomi utente** elencabili tramite la REST API o `?author=1`: low. Sono prove disattivate di default e si attivano con `probes: true`, perché i filtri di fail2ban e i plugin firewall (WP fail2ban, Wordfence…) le scambiano per un attacco. Sono anche il comportamento predefinito di WordPress: categoria igiene, livello 5.
+
+Prima di tutto wpatrol scarica il `style.css` di un tema e lo confronta con il file su disco. Se non coincidono, l'indirizzo non serve questa installazione: il dominio può puntare a un altro server, per esempio dopo una migrazione. In quel caso non viene abbassato nulla e il sito compare tra i controlli non riusciti. Un sito protetto da password (401) viene saltato senza segnalazioni.
+
+**fail2ban e firewall.** Le richieste partono dal server su cui gira wpatrol. Per i siti ospitati su quel server arrivano quindi dal suo **IP pubblico**, e tutte dallo stesso indirizzo in pochi minuti. Una jail di fail2ban (`wordpress`, `nginx-botsearch`…) o un plugin firewall può bannare l'IP del server stesso. Ci sono due rimedi:
+- aggiungere gli indirizzi del server a `ignoreip` in `/etc/fail2ban/jail.local`, e agli indirizzi consentiti dei plugin firewall. Conviene farlo comunque, perché anche WordPress fa richieste a se stesso (WP-Cron, Site Health) da quell'indirizzo:
+  ```ini
+  [DEFAULT]
+  ignoreip = 127.0.0.1/8 ::1 <IP pubblico del server>
+  ```
+  poi `sudo fail2ban-client reload`. Un IP già bannato si sblocca con `sudo fail2ban-client set <jail> unbanip <IP>`;
+- `connect_to: 127.0.0.1`: le richieste arrivano da `127.0.0.1`, che fail2ban ignora di default.
+
+**IP riservati o flottanti dei provider cloud (e NAT simili).** Se il dominio punta a un indirizzo che il provider instrada verso il server (un IP riservato, flottante o elastico), le richieste del server a se stesso escono, passano dalla rete del provider e rientrano con l'origine riscritta (*hairpin NAT*): non arrivano da un indirizzo del server ma da un indirizzo interno del provider, per esempio `10.x.x.x`. È quell'indirizzo che fail2ban banna, e da quel momento il server non raggiunge più i propri siti: nemmeno WP-Cron e Site Health. Non si ricava dai metadata: si vede nei log di nginx dopo una richiesta del server a un proprio sito (`curl -sI https://<sito>`), oppure con `tcpdump`. Va aggiunto a `ignoreip`; in alternativa `connect_to: 127.0.0.1` evita del tutto il giro.
+
+Con Cloudflare o un'altra CDN le richieste passano da lì, quindi wpatrol vede quello che vede un visitatore, cache compresa. `connect_to` manda invece le richieste a un indirizzo scelto, per esempio `127.0.0.1` per interrogare direttamente il server web locale. Il nome del sito resta usato per TLS e per l'header `Host`.
+
+### File PHP legittimi in `uploads`
+
+Alcuni plugin scrivono file PHP in `uploads`. wpatrol riconosce e non segnala questi casi:
+- **file senza tag PHP**, che PHP stampa come testo senza eseguire nulla (per esempio l'`index.php` di QuoteUp con la sola scritta "Sorry you don't have access");
+- **file di dati protetti da `exit`**: file la cui prima istruzione è un `exit` o `die` incondizionato, come quelli in cui Sucuri e Smush salvano impostazioni e log (`<?php exit(0); ?>` seguito dai dati). Dopo quell'istruzione non viene eseguito nulla;
+- **classi generate da Redux Framework** in `uploads/redux/` (controlli del customizer, compatibilità delle estensioni);
+- **file di protezione**: `index.php` che contengono solo commenti ("Silence is golden"), `exit`/`die`, una risposta 403 o il controllo su `ABSPATH`;
+- **template Twig compilati**, come la cache di WPML (`uploads/cache/wpml/twig/...`);
+- **file di soli dati**, come il `charmap.php` delle icone di alcuni page builder: solo assegnazioni di valori letterali, senza chiamate a funzioni, include o interpolazione di variabili nelle stringhe;
+- **archivi** (`.zip`, `.tar.gz`, `.pdf` e simili) che contengono sorgenti PHP, per esempio i pacchetti di SatisPress: il web server non li esegue.
+
+Un file viene comunque segnalato se contiene costrutti tipici del malware (`eval`, `system`, `base64_decode`, `$_POST` e simili), anche quando somiglia a uno dei casi sopra. I commenti vengono rimossi rispettando le stringhe, così un `//` dentro una stringa non può nascondere il codice che lo segue.
+
+Alcuni file contengono per scelta codice scritto dagli amministratori del sito, per esempio le funzioni personalizzate di WP All Import (`uploads/wpallimport/functions.php`). Vengono segnalati come info, e diventano high solo se contengono costrutti sospetti.
+
+Per tutti gli altri file che sai essere legittimi, c'è la lista `ignore` nella configurazione:
+
+```yaml
+ignore:
+  - wp-content/uploads/my-plugin-cache/**                       # in qualsiasi sito
+  - /home/acme/webapps/shop/wp-content/uploads/legacy/tool.php  # un file preciso
+```
+
+I pattern senza `/` iniziale valgono a qualsiasi profondità, e `**` indica qualsiasi numero di cartelle. I problemi ignorati non vengono mostrati né notificati, ma la scansione dice quanti sono.
+
+Note:
+- **Nomi troncati.** `wp core download` di WP-CLI fino alla 2.12 estrae il `.tar.gz` di WordPress con `PharData` di PHP, che legge solo i primi 100 caratteri del nome ([WordPress Trac #65320](https://core.trac.wordpress.org/ticket/65320)). Da WordPress 7 alcuni file in `wp-includes/php-ai-client/` hanno percorsi più lunghi: finiscono su disco con il nome tronco e il file vero manca. wpatrol li riporta in un'unica segnalazione, con il numero di file e la soluzione: reinstallare il core con `wp core update --force --version=<versione>`, che usa lo `.zip` e funziona con qualunque WP-CLI, poi cancellare le copie troncate (le elenca `wp core verify-checksums` come "File should not exist"). La correzione di WP-CLI è per ora solo nella build nightly (`wp cli update --nightly`): fino al rilascio successivo alla 2.12 conviene non usare `wp core download` per WordPress 7. Le copie troncate rimaste accanto ai file veri vengono raggruppate in una segnalazione low.
+- **Siti pubblicati con Deployer o Capistrano** (`<app>/releases/<n>` con il link `<app>/current`): viene controllata solo la release puntata da `current`, mentre le precedenti compaiono tra i percorsi non controllati. `deploy.php` (la ricetta di Deployer) e `cachetool.phar` nella radice sono segnalati come low.
+- **`.htaccess` "a lista bianca".** Alcuni malware scrivono in ogni cartella un `.htaccess` che vieta tutti i file PHP tranne un lungo elenco, in cui mescolano nomi veri di WordPress con i propri (`gbb.php`, `zshop.php`, `wp-stylesheet.php`…). wpatrol lo riconosce come critical ed elenca i nomi permessi che non fanno parte di WordPress: sono le probabili backdoor da cercare.
+- **Gruppi di file.** I file `.listing` lasciati da `wget` quando un sito viene copiato via FTP diventano un'unica segnalazione low. Gli `.htaccess` presenti in molte sottocartelle del core diventano un'unica segnalazione high, perché è il comportamento tipico di alcuni malware che bloccano tutti i file tranne i propri; uno o due in `wp-admin`/`wp-includes` restano info.
+- **`wp-config-sample.php` modificato**: low, perché WordPress non lo carica mai; critical se contiene costrutti sospetti.
+- **File noti nella radice.** Il loader del firewall di Wordfence (`wordfence-waf.php`) non viene segnalato se il contenuto è quello atteso, cioè l'inclusione di `wordfence/waf/bootstrap.php`. Un file con lo stesso nome ma con altro codice viene segnalato.
+- Temi e plugin inclusi nel pacchetto di WordPress (`wp-content`) non vengono confrontati: si aggiornano o si eliminano indipendentemente dal core.
+- `readme.html`, `license.txt` e gli altri file nella radice del core spesso vengono cancellati per scelta: se mancano non viene segnalato nulla.
+- Quando un tipo di problema compare molte volte sullo stesso sito, vengono elencati i primi 25 casi e il resto viene riassunto in una sola riga.
+- I checksum vengono scaricati da `api.wordpress.org` una volta per ogni combinazione di versione e lingua.
+
+## Configurazione
+
+wpatrol legge `/etc/wpatrol/config.yaml`, se esiste; con `--config` si indica un altro file. Le opzioni passate da riga di comando (`--root`, `--exclude`, `--max-depth`) hanno la precedenza sul file.
+
+```zsh
+wpatrol config example | sudo tee /etc/wpatrol/config.yaml   # esempio commentato
+sudo chmod 600 /etc/wpatrol/config.yaml                     # contiene segreti
+sudo wpatrol config check                                     # valida e mostra le impostazioni
+```
+
+Una chiave scritta male è un errore, non un'impostazione ignorata in silenzio. Se il file contiene segreti ed è leggibile da altri utenti, wpatrol lo segnala.
+
+### Escludere un controllo su alcuni siti
+
+Alcuni siti non possono superare un controllo per ragioni note. Il caso tipico è un database raggiungibile solo dai container, o credenziali messe nelle variabili d'ambiente di PHP-FPM. Senza esclusioni, a ogni scansione quei controlli risultano "non eseguiti" e, se non ci sono altri problemi, la scansione esce con codice 2. `skip` li esclude:
+
+```yaml
+skip:
+  - check: admin-users
+    sites: [docker-site, /home/acme/webapps/legacy]
+    reason: database raggiungibile solo dai container
+  - check: database
+    sites: [docker-site, /home/acme/webapps/legacy]
+  - check: db-health
+    sites: [docker-site, /home/acme/webapps/legacy]
+```
+
+- **`check`** è l'identificativo di un controllo, come nella tabella dei [Controlli](#controlli). Un nome sbagliato è un errore della configurazione. Il database lo usano tre controlli, `admin-users`, `database` e `db-health`: per un sito senza accesso al database vanno esclusi tutti e tre.
+- **`sites`** accetta il nome del sito come lo mostra `wpatrol sites` oppure un percorso. Il percorso vale per la web root, per la radice del progetto o per una cartella sopra di esse: `/home/acme/webapps/legacy` vale per ogni release di Deployer. Un nome che non corrisponde a nessun sito produce un avviso nella scansione, perché di solito è un errore di battitura o un sito che non c'è più.
+- **`reason`** è facoltativo e compare nell'output.
+
+Gli esclusi non spariscono in silenzio: la scansione li elenca in fondo come "excluded by the configuration", il riepilogo periodico ne riporta il numero e l'evento `scan` il conteggio. I problemi già notificati di un controllo escluso risultano risolti.
+
+Per non segnalare singoli file si usa `ignore` (vedi [File PHP legittimi in `uploads`](#file-php-legittimi-in-uploads)). Per non controllare affatto un sito si usa `discovery.exclude`.
+
+Le opzioni, tutte facoltative:
+
+| Opzione | Default | Cosa fa |
+|---|---|---|
+| `server_name` | hostname | Nome del server nelle notifiche |
+| `level` | `3` | Cosa mostrano scansioni e notifiche, da 1 (segni di un attacco) a 5 o `max` (tutto): vedi [Livelli](#livelli) |
+| `state_dir` | `/var/lib/wpatrol` (`~/.local/state/wpatrol` senza root) | Dove wpatrol ricorda problemi notificati, riferimenti approvati e cache |
+| `discovery.roots` | `/home`, `/var/www`, `/srv` (la home senza root) | Cartelle in cui cercare le installazioni |
+| `discovery.exclude` | nessuna | Prefissi di percorso da saltare |
+| `discovery.max_depth` | 8 | Profondità massima della ricerca |
+| `ignore` | nessuno | Pattern glob dei percorsi da non segnalare (senza `/` iniziale valgono a qualsiasi profondità) |
+| `notify.*` | | Canali e frequenza delle notifiche: vedi [Notifiche](#notifiche) |
+| `vulnerabilities.wordfence_api_key` | nessuna | Attiva il controllo delle vulnerabilità note: vedi [Vulnerabilità note](#vulnerabilità-note) |
+| `skip` | nessuno | Controlli da non eseguire su alcuni siti: vedi [Escludere un controllo su alcuni siti](#escludere-un-controllo-su-alcuni-siti) |
+| `events.file` | nessuno | File degli eventi in JSON, una riga per evento, per Wazuh e altri SIEM: vedi [Eventi e Wazuh](#eventi-e-wazuh) |
+| `events.syslog` | `false` | Invia gli stessi eventi anche a syslog/journald |
+| `http.enabled` | `false` | Attiva i controlli HTTP: vedi [Controlli HTTP](#controlli-http-opzionali) |
+| `http.connect_to` | indirizzo del DNS | Manda le richieste HTTP a questo indirizzo (per esempio `127.0.0.1`, senza porta), mantenendo il nome del sito per TLS e `Host` |
+| `http.probes` | `false` | Aggiunge le prove su XML-RPC e sull'elenco degli utenti, che fail2ban e i plugin firewall scambiano per un attacco |
+
+`wpatrol config example` stampa il file completo e commentato; `wpatrol config check` mostra le impostazioni in uso, controlli HTTP compresi.
+
+## Notifiche
+
+Con `wpatrol scan --notify` i problemi vengono inviati ai canali configurati in `notify`:
+
+- **Discord**, tramite webhook (`notify.discord.webhook_url`). Un messaggio con un riquadro per sito, colorato in base alla gravità più alta.
+- **Email**, tramite SMTP (`notify.email`) con STARTTLS (porta 587), TLS (porta 465) oppure in chiaro verso un relay locale. Il messaggio è in testo semplice.
+- **Email tramite Amazon SES** (`notify.ses`), usando l'API di SES invece di SMTP. Stesso contenuto dell'email SMTP.
+
+### Amazon SES
+
+```yaml
+notify:
+  ses:
+    region: eu-south-1
+    from: wpatrol@example.com      # identità verificata in SES
+    to: [you@example.com]
+    # access_key_id: AKIA...       # solo fuori da AWS: vedi sotto
+    # secret_access_key: ...
+```
+
+- **Sui server EC2** non servono chiavi nel file: basta associare all'istanza un ruolo IAM con il permesso `ses:SendEmail`, e wpatrol lo usa automaticamente.
+- **Fuori da AWS** (per esempio un VPS di un altro provider) si indicano `access_key_id` e `secret_access_key` di un utente IAM dedicato con il solo permesso di invio. In alternativa valgono le variabili d'ambiente `AWS_ACCESS_KEY_ID` e `AWS_SECRET_ACCESS_KEY` o il file `~/.aws/credentials` di root.
+- Il mittente deve essere un'identità verificata in SES (indirizzo o dominio). Finché l'account SES è in **sandbox**, anche i destinatari devono essere verificati.
+
+Policy IAM minima:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "ses:SendEmail",
+    "Resource": "arn:aws:ses:eu-south-1:<account-id>:identity/example.com"
+  }]
+}
+```
+
+SES si può usare anche tramite SMTP, con il canale `email`: host `email-smtp.<regione>.amazonaws.com`, porta 587 e le credenziali SMTP generate dalla console di SES.
+
+Come funziona:
+- **Ogni problema viene notificato una sola volta.** wpatrol ricorda cosa ha già inviato in `/var/lib/wpatrol/state.json` e alle esecuzioni successive manda solo le novità, più il numero di problemi nel frattempo risolti.
+- **Se l'invio fallisce non si perde nulla.** Lo stato viene salvato solo quando tutti i canali hanno ricevuto il messaggio, quindi alla prossima esecuzione i problemi vengono notificati di nuovo.
+- **Livello e soglia.** Vengono notificati i problemi mostrati al [livello](#livelli) scelto. `notify.min_severity` (default `info`, cioè nessun filtro in più) può escludere anche i meno gravi tra questi. Con `notify.report_unchecked` (default attivo) vengono notificati anche i controlli che non è stato possibile eseguire.
+- **Nessun falso "risolto".** Se un controllo fallisce su un sito, per esempio per un errore di rete, i problemi già notificati per quel controllo non vengono considerati risolti.
+
+### Eventi e Wazuh
+
+Le notifiche dicono a una persona cosa è cambiato. Gli **eventi** sono la stessa informazione per una console come Wazuh, che li correla con gli altri eventi di sicurezza dei server, e sono anche il log di wpatrol. Si attivano nella configurazione:
+
+```yaml
+events:
+  file: /var/log/wpatrol/events.json
+  # syslog: true
+```
+
+A ogni scansione wpatrol aggiunge al file un oggetto JSON per riga:
+
+- `scan`: il riepilogo della scansione (siti, problemi per gravità, controlli non riusciti, durata). Se smette di arrivare, wpatrol non sta girando;
+- `finding.new` e `finding.resolved`: un problema nuovo o scomparso, con gravità, controllo, sito, percorso e messaggio;
+- `unchecked.new` e `unchecked.resolved`: un controllo che non è riuscito a girare su un sito, o che ha ripreso a funzionare.
+
+```json
+{"timestamp":"2026-11-12T03:17:42+01:00","app":"wpatrol","server":"web-01","version":"0.9.0","event":"finding.new","severity":"critical","check":"uploads-php","site":"/home/acme/webapps/shop","site_name":"shop","path":"/home/acme/webapps/shop/wp-content/uploads/2026/11/x.php","message":"PHP file in uploads","first_seen":"2026-11-12T03:17:42+01:00"}
+```
+
+- **Tutte le gravità**, non solo quelle notificate: i filtri si fanno nel SIEM. I problemi già noti non vengono ripetuti, come per le notifiche, ma in modo indipendente da esse: lo stato è in `events-state.json` nella cartella di stato. Un problema di un controllo che non è riuscito a girare non viene dato per risolto.
+- **Rotazione**: oltre i 10 MB il file diventa `events.json.1` e ne viene creato uno nuovo; si tengono 3 copie. Il file è leggibile solo da root (600), perché i messaggi possono contenere login ed email degli amministratori.
+- **Scansioni parziali** (`--root`, `--exclude`, `--max-depth`) non scrivono eventi: farebbero risultare risolti i problemi dei siti non controllati.
+- Se il file non si può scrivere, la scansione termina con codice 2 e gli eventi vengono scritti alla scansione successiva.
+- **`syslog: true`** manda gli stessi eventi a syslog (journald) con tag `wpatrol`, con la priorità della gravità (critical → `crit`, high → `err`, medium → `warning`, low → `notice`, il resto `info`). È utile se il SIEM raccoglie già syslog o journald.
+
+**Con Wazuh**, sull'agent del server basta aggiungere a `/var/ossec/etc/ossec.conf` il file, nel formato JSON che Wazuh legge senza decoder dedicati:
+
+```xml
+<localfile>
+  <log_format>json</log_format>
+  <location>/var/log/wpatrol/events.json</location>
+</localfile>
+```
+
+Sul manager vanno copiate le regole di esempio di [`contrib/wazuh/wpatrol_rules.xml`](contrib/wazuh/wpatrol_rules.xml) in `/var/ossec/etc/rules/`, poi si riavvia il manager. Le regole assegnano un livello in base alla gravità: critical 12 (da 12 Wazuh invia email per default), high 10, medium 7, low 4, problemi risolti 3, controlli non riusciti 5. Con `wazuh-logtest` si può provare una riga del file prima di attivarle. Gli ID 100700-100709 vanno cambiati se le regole locali li usano già.
+
+### Riepilogo periodico e nuove versioni
+
+Oltre ai problemi nuovi, `scan --notify` invia:
+- **un riepilogo per server**, settimanale per default, con la prima scansione del giorno indicato in `summary_day` (lunedì). Contiene la versione di wpatrol, se è aggiornata, il numero di siti controllati, se la scansione è completa e i problemi ancora aperti. Nel canale diventa un inventario di tutti i server. **Se il riepilogo di un server non arriva, wpatrol lì non sta più girando.** Il primo riepilogo parte alla prima esecuzione, e conferma così che tutto funziona.
+- **un avviso quando esce una nuova versione di wpatrol**, una sola volta per versione, con il comando per aggiornare.
+
+```yaml
+notify:
+  update_check: true     # avviso di nuova versione
+  summary: weekly        # weekly, daily oppure off
+  summary_day: monday
+```
+
+`sudo wpatrol scan --notify --summary` invia il riepilogo subito, per esempio per provarlo. Il controllo della versione usa la stessa richiesta leggera di `self-update` e non fa mai fallire la scansione; nelle build di sviluppo non viene eseguito.
+
+Per verificare la configurazione:
+
+```zsh
+sudo wpatrol notify test    # invia un messaggio di prova a ogni canale
+```
+
+Se il webhook di Discord non è raggiungibile, l'URL non compare negli errori, perché contiene il token di accesso.
+
+## Come vengono trovate le installazioni
+
+Una cartella è considerata un core WordPress se contiene sia `wp-includes/version.php` sia `wp-settings.php`. Dal core, wpatrol ricava il layout guardando i file intorno:
+
+| Layout | Come viene riconosciuto |
+|---|---|
+| `classic` | `wp-content` dentro la cartella del core; `wp-config.php` lì o una cartella sopra |
+| `bedrock` | Core in una sottocartella (`web/wp`), contenuti accanto (`web/app`), `config/application.php` nel progetto |
+| `radicle` | Come Bedrock, ma con web root `public/` e `roots/acorn` in `composer.json` (oppure `bedrock/application.php`) |
+| `composer` | Qualsiasi altro layout con core e contenuti in cartelle separate |
+
+Viene riconosciuta anche la convenzione di RunCloud (`/home/<utente>/webapps/<app>`): il nome dell'app diventa il nome del sito.
+
+Per velocità e sicurezza la ricerca non entra in `node_modules`, `vendor`, `.git`, nelle cartelle dei contenuti (`plugins` + `themes`, quindi anche `uploads`) e non segue i link simbolici. La profondità massima predefinita è 8 livelli sotto ogni radice (`--max-depth`).
+
+## Sviluppo
+
+### Requisiti
+
+Go (la versione minima è in `go.mod`). Su macOS: `brew install go`. Le release vengono compilate e pubblicate da GitHub Actions.
+
+### Comandi principali
+
+```zsh
+make build        # compila ./bin/wpatrol per il sistema in uso
+make test         # esegue i test
+make lint         # controlla formattazione (gofmt) e go vet
+make build-linux  # compila i binari Linux (amd64 e arm64) in ./bin
+
+# Prova la discovery su una cartella locale
+./bin/wpatrol sites --root ~/Sites
+```
+
+### Provare su installazioni WordPress vere
+
+```zsh
+dev/fixtures.sh                      # scarica WordPress e prepara i siti di prova in dev/sites
+./bin/wpatrol scan --root dev/sites
+```
+
+Lo script crea un'installazione per ogni layout (classico, classico in italiano, RunCloud, Bedrock, Radicle) e una **compromessa apposta**, con un core modificato, file PHP estranei e una web shell in `uploads`. Il "malware" è testo innocuo. Servono solo `curl` e `tar`: non c'è bisogno di web server o database, perché wpatrol legge solo i file.
+
+### Release
+
+Le release sono compilate, firmate e pubblicate da GitHub Actions quando un manutentore crea un tag `v*` su `main`:
+
+```zsh
+git checkout main && git pull
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+Il workflow `Release` esegue i test, compila i binari Linux amd64 e arm64, firma `checksums.txt` con minisign e pubblica la release con l'installer. Il job di rilascio usa l'environment `release`: la chiave di firma è un suo segreto, e il job parte solo dopo l'approvazione di un manutentore. La chiave pubblica (ID `0C0C2DF3C73B7A97`) è incorporata nel binario (`internal/update/update.go`) e nell'installer.
+
+Chi compila e firma le proprie release può indicare un'altra chiave e un altro repository al momento della compilazione (`-ldflags "-X github.com/encodia/wpatrol/internal/update.PublicKey=... -X github.com/encodia/wpatrol/internal/update.Repository=..."`). Per provare in locale senza pubblicare:
+
+```zsh
+MINISIGN_KEY_FILE=~/.minisign/wpatrol.key MINISIGN_PASSWORD=... goreleaser release --snapshot --clean
+```
+
+### Struttura del progetto
+
+```
+cmd/wpatrol/         punto di ingresso del programma (main)
+internal/cli/        comandi e opzioni della riga di comando
+internal/discovery/  ricerca delle installazioni e riconoscimento del layout
+internal/checks/     controlli di sicurezza eseguiti su ogni sito (signatures.go: firme dei malware)
+internal/wpdb/       credenziali del database dalla configurazione e connessione in sola lettura
+internal/admins/     amministratori di un sito, confronto con il riferimento approvato
+internal/dbscan/     codice iniettato nel database, indirizzi del sito, plugin attivi, cron
+internal/dbhealth/   misure del database e loro storia
+internal/outdated/   stato delle release su wordpress.org, versioni di PHP dei siti
+internal/vulns/      feed delle vulnerabilità, inventario di core, plugin e temi
+internal/integrity/  checksum ufficiali di plugin e temi, riferimenti per quelli premium e custom
+internal/phpver/     confronto delle versioni come version_compare di PHP
+internal/findings/   problemi trovati (gravità, file, messaggio) e controlli non eseguiti
+internal/config/     lettura e validazione del file di configurazione
+internal/notify/     notifiche Discord ed email, memoria dei problemi già inviati
+internal/events/     eventi JSON per i SIEM
+internal/schedule/   systemd timer e cron per la scansione giornaliera
+internal/update/     self-update con verifica della firma minisign
+tools/sign/          firma delle release (usato da GoReleaser, non fa parte del binario)
+install.sh           installer pubblicato con ogni release
+contrib/wazuh/       regole di esempio per Wazuh
+dev/                 strumenti per lo sviluppo (siti di prova)
+internal/version/    versione, commit e data di build
+```
+
+In Go le cartelle sotto `internal/` sono pacchetti utilizzabili solo da questo progetto. I test stanno accanto al codice, nei file `*_test.go`, e creano al volo strutture di cartelle finte per ogni layout.
+
+### Due cose utili da sapere su Go, venendo da PHP
+
+- `go build` produce un unico eseguibile senza dipendenze. Con `GOOS` e `GOARCH` si compila per altri sistemi: dal Mac si ottiene il binario Linux senza bisogno di una macchina Linux.
+- Le dipendenze sono in `go.mod` e `go.sum`, l'equivalente di `composer.json` e `composer.lock`. Si scaricano da sole alla prima compilazione.
+
+## Contribuire
+
+Segnalazioni e proposte sono benvenute come issue; per ora le pull request non vengono accettate. Vedi [CONTRIBUTING.md](CONTRIBUTING.md). Le vulnerabilità di wpatrol si segnalano in privato: vedi [SECURITY.md](SECURITY.md).
+
+## Privacy
+
+wpatrol gira sui tuoi server e non invia a nessuno dati sui siti, tranne a te. Le sole connessioni in uscita sono:
+- **api.wordpress.org** e **downloads.wordpress.org**: checksum del core, di plugin e temi, informazioni sulle release. Le richieste contengono solo versioni e nomi pubblici (slug) di core, plugin e temi;
+- **Wordfence Intelligence**, se configuri la chiave: wpatrol scarica l'intero feed e fa il confronto sul server, senza inviare nulla sui siti;
+- **GitHub**: controllo e download delle nuove versioni;
+- i **canali di notifica** che configuri (Discord, il tuo server SMTP, Amazon SES), che ricevono i problemi trovati;
+- i **siti stessi**, solo con i controlli HTTP opzionali.
+
+Lo stato (problemi notificati, riferimenti approvati con login ed email degli amministratori, cache) resta nella cartella di stato del server, leggibile solo da root.
+
+## Licenza e note legali
+
+wpatrol è distribuito con licenza [Apache 2.0](LICENSE). Copyright 2026 Encodia.
+
+wpatrol è fornito "così com'è", senza garanzie (vedi la licenza). Aiuta a trovare problemi, ma non garantisce che un sito sia sicuro né che un sito senza segnalazioni non sia compromesso, e non sostituisce backup, aggiornamenti e una verifica umana.
+
+WordPress è un marchio registrato della WordPress Foundation. wpatrol non è affiliato, approvato né sponsorizzato dalla WordPress Foundation, da Automattic o da WordPress.org. Gli altri nomi di prodotti citati appartengono ai rispettivi titolari e sono usati solo per descrivere la compatibilità.

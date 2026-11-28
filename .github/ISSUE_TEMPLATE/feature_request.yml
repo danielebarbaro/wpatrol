@@ -1,0 +1,16 @@
+name: Feature request
+description: A check, an option or a change you would like.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you need to find out or do, and why the current checks do not cover it.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Idea
+      description: How wpatrol could help. Keep in mind that it never runs the code of the sites and only reads the database.

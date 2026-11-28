@@ -1,0 +1,86 @@
+<!--
+  Rules for the events of wpatrol (https://github.com/encodia/wpatrol).
+  Copy to /var/ossec/etc/rules/wpatrol_rules.xml on the Wazuh manager and
+  restart it. IDs 100700-100719 are free in a default installation:
+  change them if your local rules use them already.
+
+  Levels follow the severity of wpatrol: critical 12 (Wazuh sends an email
+  from level 12 by default), high 10, medium 7, low 4.
+-->
+<group name="wpatrol,">
+
+  <rule id="100700" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="app">^wpatrol$</field>
+    <description>wpatrol event</description>
+  </rule>
+
+  <rule id="100701" level="3">
+    <if_sid>100700</if_sid>
+    <field name="event">^scan$</field>
+    <description>wpatrol: scan of $(server) completed, $(sites) sites</description>
+    <group>wpatrol_scan,</group>
+  </rule>
+
+  <rule id="100702" level="12">
+    <if_sid>100700</if_sid>
+    <field name="event">^finding.new$</field>
+    <field name="severity">^critical$</field>
+    <description>wpatrol [critical] on $(server), $(site_name): $(message)</description>
+    <group>wpatrol_finding,</group>
+  </rule>
+
+  <rule id="100703" level="10">
+    <if_sid>100700</if_sid>
+    <field name="event">^finding.new$</field>
+    <field name="severity">^high$</field>
+    <description>wpatrol [high] on $(server), $(site_name): $(message)</description>
+    <group>wpatrol_finding,</group>
+  </rule>
+
+  <rule id="100704" level="7">
+    <if_sid>100700</if_sid>
+    <field name="event">^finding.new$</field>
+    <field name="severity">^medium$</field>
+    <description>wpatrol [medium] on $(server), $(site_name): $(message)</description>
+    <group>wpatrol_finding,</group>
+  </rule>
+
+  <rule id="100705" level="4">
+    <if_sid>100700</if_sid>
+    <field name="event">^finding.new$</field>
+    <field name="severity">^low$</field>
+    <description>wpatrol [low] on $(server), $(site_name): $(message)</description>
+    <group>wpatrol_finding,</group>
+  </rule>
+
+  <rule id="100706" level="3">
+    <if_sid>100700</if_sid>
+    <field name="event">^finding.new$</field>
+    <field name="severity">^info$</field>
+    <description>wpatrol [info] on $(server), $(site_name): $(message)</description>
+    <group>wpatrol_finding,</group>
+  </rule>
+
+  <rule id="100707" level="3">
+    <if_sid>100700</if_sid>
+    <field name="event">^finding.resolved$</field>
+    <description>wpatrol: resolved on $(server), $(site_name): $(message)</description>
+    <group>wpatrol_resolved,</group>
+  </rule>
+
+  <rule id="100708" level="5">
+    <if_sid>100700</if_sid>
+    <field name="event">^unchecked.new$</field>
+    <description>wpatrol: $(check) could not run on $(server), $(site_name): $(message)</description>
+    <group>wpatrol_unchecked,</group>
+  </rule>
+
+  <rule id="100709" level="3">
+    <if_sid>100700</if_sid>
+    <field name="event">^unchecked.resolved$</field>
+    <description>wpatrol: $(check) runs again on $(server), $(site_name)</description>
+    <group>wpatrol_resolved,</group>
+  </rule>
+
+</group>

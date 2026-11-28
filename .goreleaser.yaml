@@ -1,0 +1,64 @@
+# GoReleaser configuration: https://goreleaser.com
+#
+# A release is made by pushing a tag (git tag v0.1.0 && git push origin v0.1.0).
+# The release workflow builds the Linux binaries, signs checksums.txt with
+# minisign and publishes everything as a release of this repository.
+version: 2
+project_name: wpatrol
+
+builds:
+  - id: wpatrol
+    main: ./cmd/wpatrol
+    binary: wpatrol
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w
+      - -X github.com/encodia/wpatrol/internal/version.Version=v{{ .Version }}
+      - -X github.com/encodia/wpatrol/internal/version.Commit={{ .ShortCommit }}
+      - -X github.com/encodia/wpatrol/internal/version.Date={{ .Date }}
+
+archives:
+  # Plain binaries: the installer and self-update download them directly.
+  - formats: [binary]
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+  extra_files:
+    - glob: ./install.sh
+
+signs:
+  - id: minisign
+    artifacts: checksum
+    signature: "${artifact}.minisig"
+    cmd: go
+    # The key is read from MINISIGN_KEY_FILE and MINISIGN_PASSWORD, set by
+    # the release workflow.
+    args: ["run", "./tools/sign", "${artifact}", "${signature}"]
+
+release:
+  github:
+    owner: encodia
+    name: wpatrol
+  extra_files:
+    - glob: ./install.sh
+  footer: |
+    ## Install or update
+
+    ```sh
+    curl -fsSL https://github.com/encodia/wpatrol/releases/latest/download/install.sh | sudo sh
+    ```
+
+    Already installed: `sudo wpatrol self-update`.
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - "^Merge "

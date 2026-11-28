@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  # Keep in sync with ci.yml.
+  GORELEASER_VERSION: v2.20.0
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    # The signing key is a secret of this environment, which needs the
+    # approval of a maintainer: a workflow changed by someone else cannot
+    # sign a release.
+    environment: release
+    permissions:
+      contents: write # create the release and upload its files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # Restores the test cache saved by CI (used by "go test")...
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # The latest patch release: go.mod gives only the minimum, and
+          # release binaries must carry the latest fixes of the standard
+          # library.
+          go-version: "1.26.x"
+          check-latest: true
+
+      # ...and the build cache of the release binaries saved by CI on main,
+      # so GoReleaser does not recompile the dependencies.
+      - name: Restore the release build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          # The dependencies are what takes long to compile: one cache per
+          # set of dependencies, with the previous one as a fallback.
+          key: go-release-${{ runner.os }}-${{ hashFiles('go.sum', 'go.mod') }}
+          restore-keys: |
+            go-release-${{ runner.os }}-
+
+      - name: Restore the GoReleaser binary
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/goreleaser-checksum
+          key: goreleaser-${{ env.GORELEASER_VERSION }}-${{ runner.os }}
+
+      - name: Test
+        run: go test ./...
+
+      - name: Write the signing key
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          # Only release tags of main: a tag on another commit is refused.
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::the tag is not on main"; exit 1; }
+          test -n "$MINISIGN_SECRET_KEY" || { echo "::error::secret MINISIGN_SECRET_KEY is missing"; exit 1; }
+          umask 077
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: ${{ env.GORELEASER_VERSION }}
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MINISIGN_KEY_FILE: ${{ runner.temp }}/minisign.key
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+
+      # Transition from the former releases repository: servers installed
+      # from it find the new release there, and from then on update from
+      # this repository. On while the variable MIRROR_RELEASES is "true";
+      # RELEASES_TOKEN is a fine-grained token with "Contents: read and
+      # write" on encodia/wpatrol-releases only.
+      - name: Publish the release on encodia/wpatrol-releases too
+        if: vars.MIRROR_RELEASES == 'true'
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          test -n "$RELEASES_TOKEN" || { echo "::error::secret RELEASES_TOKEN is missing"; exit 1; }
+          # The files exactly as published here, signature included.
+          mkdir "$RUNNER_TEMP/assets"
+          GH_TOKEN="$GITHUB_TOKEN" gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/assets"
+          GH_TOKEN="$GITHUB_TOKEN" gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/notes.md"
+          GH_TOKEN="$RELEASES_TOKEN" gh release create "$TAG" --repo encodia/wpatrol-releases --title "$TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP"/assets/*
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/minisign.key"
