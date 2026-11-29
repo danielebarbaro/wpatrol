@@ -99,26 +99,6 @@ jobs:
           cp "$BUNDLE" "$RUNNER_TEMP/wpatrol.intoto.jsonl"
           gh release upload "$TAG" "$RUNNER_TEMP/wpatrol.intoto.jsonl" --repo "$GITHUB_REPOSITORY"
 
-      # Transition from the former releases repository: servers installed
-      # from it find the new release there, and from then on update from
-      # this repository. On while the variable MIRROR_RELEASES is "true";
-      # RELEASES_TOKEN is a fine-grained token with "Contents: read and
-      # write" on encodia/wpatrol-releases only.
-      - name: Publish the release on encodia/wpatrol-releases too
-        if: vars.MIRROR_RELEASES == 'true'
-        env:
-          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          test -n "$RELEASES_TOKEN" || { echo "::error::secret RELEASES_TOKEN is missing"; exit 1; }
-          # The files exactly as published here, signature included.
-          mkdir "$RUNNER_TEMP/assets"
-          GH_TOKEN="$GITHUB_TOKEN" gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/assets"
-          GH_TOKEN="$GITHUB_TOKEN" gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/notes.md"
-          GH_TOKEN="$RELEASES_TOKEN" gh release create "$TAG" --repo encodia/wpatrol-releases --title "$TAG" \
-            --notes-file "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP"/assets/*
-
       - name: Remove the signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/minisign.key"
