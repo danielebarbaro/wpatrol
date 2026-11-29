@@ -78,7 +78,7 @@ sudo wpatrol self-update --version v0.2.0
 
 Ogni aggiornamento verifica la **firma minisign** di `checksums.txt` con la chiave pubblica incorporata nel binario, poi il checksum del binario. Una release non firmata con la chiave di wpatrol viene rifiutata, anche se qualcuno riuscisse a pubblicarla al posto giusto. La sostituzione è atomica e la versione precedente resta in `/usr/local/bin/wpatrol.prev`.
 
-**Verificare una release da sé.** Oltre alla firma minisign, ogni file di una release ha un'**attestazione di provenienza**, che dimostra che è stato compilato dal workflow di release di questo repository a partire dal commit del tag, e ogni binario ha uno **SBOM** CycloneDX (`wpatrol_linux_amd64.cdx.json`) con i moduli compilati al suo interno:
+**Verificare una release da sé.** Oltre alla firma minisign, ogni file di una release ha un'**attestazione di provenienza**, che dimostra che è stato compilato dal workflow di release di questo repository a partire dal commit del tag, e ogni binario ha uno **SBOM** CycloneDX (`wpatrol_linux_amd64.cdx.json`) con i moduli compilati al suo interno. L'attestazione è pubblicata anche come file della release (`wpatrol.intoto.jsonl`):
 
 ```zsh
 gh attestation verify wpatrol_linux_amd64 --repo encodia/wpatrol
@@ -753,6 +753,12 @@ make build-linux  # compila i binari Linux (amd64 e arm64) in ./bin
 
 # Prova la discovery su una cartella locale
 ./bin/wpatrol sites --root ~/Sites
+```
+
+Le funzioni che leggono dati non fidati (file di configurazione, `.env`, PHP serializzato, intestazioni dei plugin, feed delle vulnerabilità, firme) hanno test di fuzzing. `go test` esegue i loro input di partenza; un workflow settimanale fa il fuzzing di ciascuna per cinque minuti. Per farlo in locale su una:
+
+```zsh
+go test ./internal/wpdb -run '^$' -fuzz '^FuzzReadPHPConfig$' -fuzztime 1m
 ```
 
 ### Provare su installazioni WordPress vere
