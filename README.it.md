@@ -20,7 +20,7 @@
 
 - **Controlla dall'esterno del sito.** I plugin di sicurezza girano dentro WordPress, quindi un sito compromesso può disattivarli o ingannarli. wpatrol non esegue mai il codice dei siti: legge i file come testo e il database in sola lettura (vedi [Principi](#principi)).
 - **Tutti i siti del server, niente da configurare sito per sito.** Installazioni classiche, Bedrock, Radicle e app di RunCloud vengono trovate da sole, e un nuovo sito viene controllato dalla scansione successiva.
-- **Ti dice cosa c'è di nuovo.** Ogni problema viene notificato una volta, l'avviso dice quando è risolto e un riepilogo settimanale per server conferma che wpatrol è ancora in funzione.
+- **Ti dice cosa c'è di nuovo.** Ogni problema viene notificato una volta, l'avviso dice quando è risolto, un riepilogo settimanale per server conferma che wpatrol è ancora in funzione e un [heartbeat](#heartbeat-dead-mans-switch) permette a Uptime Kuma, healthchecks.io e monitor simili di avvisarti quando si ferma.
 - **Pochi falsi positivi.** Firme precise di malware noti invece di pattern generici: su 15 dei plugin più diffusi (circa 24.000 file PHP) non segnala nulla. I [livelli](#livelli), come in PHPStan, scelgono quanto vedere.
 - **Fatto per integrarsi.** Output JSON, codici di uscita per gli script ed eventi per Wazuh e altri SIEM.
 - **Release verificabili.** Firmate con minisign, con provenienza della build e SBOM; `self-update` rifiuta qualunque release non firmata con la chiave di wpatrol.
@@ -781,6 +781,31 @@ sudo wpatrol notify test    # invia un messaggio di prova a ogni canale
 
 Se un webhook di Discord o Slack non è raggiungibile, l'URL non compare negli errori, perché contiene il token di accesso.
 
+### Heartbeat (dead man's switch)
+
+Il riepilogo ti dice che wpatrol si è fermato solo se ti accorgi che non è arrivato. Con un **heartbeat** è un sistema di monitoraggio ad avvisarti, entro poche ore: dopo ogni scansione programmata wpatrol richiama un URL del monitor, e quando le chiamate smettono di arrivare (server spento, timer rotto, wpatrol in errore) il monitor dà l'allarme.
+
+```yaml
+heartbeat:
+  url: https://kuma.example.com/api/push/TOKEN?status={status}&msg={message}&ping={duration_ms}
+  # fail_url: ...   # dove segnalare una scansione fallita, se il monitor ha un URL a parte
+```
+
+- **Quando.** Dopo ogni `scan --notify` dell'intero server, come sono le scansioni programmate; non dopo le scansioni con `--root`, `--exclude` o `--max-depth`. Imposta il periodo del monitor poco sopra l'intervallo tra due scansioni (con scansioni alle 05:00 e alle 14:00, 16 ore).
+- **Up o down.** Problemi trovati sui siti e controlli che non hanno potuto girare sono una scansione che ha fatto il suo lavoro: up. Una scansione fallita, notifiche o eventi non inviati sono down. Un errore va a `fail_url`; senza, a `url` se contiene `{status}`; altrimenti non viene inviato nulla e il monitor nota l'heartbeat mancante.
+- **Segnaposto** in entrambi gli URL: `{status}` (`up` o `down`), `{message}` (per esempio "12 site(s), 3 finding(s)", oppure l'errore) e `{duration_ms}` (durata della scansione).
+- **Provarlo.** `sudo wpatrol notify test` invia anche un heartbeat; `wpatrol config check` mostra dove viene inviato.
+- L'URL permette a chiunque di inviare segnalazioni al posto di questo server: tieni la configurazione leggibile solo da root. Non compare mai negli errori.
+
+| Monitor | `url` | `fail_url` |
+|---|---|---|
+| Uptime Kuma (monitor Push) | `https://<kuma>/api/push/<token>?status={status}&msg={message}&ping={duration_ms}` | non serve |
+| healthchecks.io | `https://hc-ping.com/<uuid>` | `https://hc-ping.com/<uuid>/fail` |
+| Better Stack | l'URL di heartbeat che mostra (`…/api/v1/heartbeat/<token>`) | lo stesso URL seguito da `/fail` |
+| Cronitor | `https://cronitor.link/p/<chiave>/<monitor>?state=complete` | `https://cronitor.link/p/<chiave>/<monitor>?state=fail` |
+
+Gli altri servizi funzionano allo stesso modo: copia l'URL che danno per l'heartbeat.
+
 ## Come vengono trovate le installazioni
 
 Una cartella è considerata un core WordPress se contiene sia `wp-includes/version.php` sia `wp-settings.php`. Dal core, wpatrol ricava il layout guardando i file intorno:
@@ -893,7 +918,8 @@ wpatrol gira sui tuoi server e non invia a nessuno dati sui siti, tranne a te. L
 - **Wordfence Intelligence**, se configuri la chiave: wpatrol scarica l'intero feed e fa il confronto sul server, senza inviare nulla sui siti;
 - **GitHub**: controllo e download delle nuove versioni;
 - i **canali di notifica** che configuri (Discord, Slack, il tuo server SMTP, Amazon SES), che ricevono i problemi trovati;
-- i **siti stessi**, solo con i controlli HTTP opzionali.
+- i **siti stessi**, solo con i controlli HTTP opzionali;
+- il **monitor dell'heartbeat**, se ne configuri uno: riceve l'esito della scansione, il numero di siti e di problemi e la durata, oppure l'errore.
 
 Lo stato (problemi notificati, riferimenti approvati con login ed email degli amministratori, cache) resta nella cartella di stato del server, leggibile solo da root.
 

@@ -87,6 +87,8 @@ type Config struct {
 	Events Events `yaml:"events"`
 	// Skip lists checks not run on some sites.
 	Skip []Skip `yaml:"skip"`
+	// Heartbeat tells an external monitor that the scheduled scans run.
+	Heartbeat *Heartbeat `yaml:"heartbeat"`
 
 	// Path is the file the configuration was read from ("" when none exists).
 	Path string `yaml:"-"`
@@ -132,6 +134,15 @@ type Skip struct {
 var CheckIDs = []string{
 	"core-integrity", "uploads-php", "content-malware", "plugin-integrity", "outdated", "sensitive-files",
 	"permissions", "hardening", "admin-users", "database", "db-health", "vulnerabilities", "http",
+}
+
+// Heartbeat is requested after every scan with --notify (the scheduled
+// ones), so that a monitor raises an alert when it stops arriving.
+type Heartbeat struct {
+	// URL is requested after every scan that did its job.
+	URL string `yaml:"url"`
+	// FailURL is requested when the scan or the notifications failed.
+	FailURL string `yaml:"fail_url"`
 }
 
 // Events writes a JSON event for every scan and for every problem that
@@ -343,6 +354,17 @@ func (c *Config) validate() error {
 			return errors.New("notify.discord.webhook_url must be an https:// URL")
 		}
 	}
+	if h := c.Heartbeat; h != nil {
+		for _, f := range []struct{ name, value string }{{"url", h.URL}, {"fail_url", h.FailURL}} {
+			if f.value == "" && f.name == "fail_url" {
+				continue
+			}
+			u, err := url.Parse(f.value)
+			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+				return fmt.Errorf("heartbeat.%s must be an https:// or http:// URL", f.name)
+			}
+		}
+	}
 	if sl := c.Notify.Slack; sl != nil {
 		u, err := url.Parse(sl.WebhookURL)
 		if err != nil || u.Scheme != "https" || u.Host == "" {
@@ -394,7 +416,7 @@ func (c *Config) validate() error {
 }
 
 func (c *Config) hasSecrets() bool {
-	return c.Notify.Discord != nil || c.Notify.Slack != nil || c.Vulnerabilities.WordfenceAPIKey != "" ||
+	return c.Notify.Discord != nil || c.Notify.Slack != nil || c.Heartbeat != nil || c.Vulnerabilities.WordfenceAPIKey != "" ||
 		(c.Notify.Email != nil && c.Notify.Email.Password != "") ||
 		(c.Notify.SES != nil && c.Notify.SES.SecretAccessKey != "")
 }
@@ -547,6 +569,20 @@ notify:
 #   file: ` + DefaultEventsFile() + `
 #   # Also send the events to syslog/journald (tag wpatrol).
 #   syslog: false
+
+# Dead man's switch: after every scheduled scan, request a URL of a
+# monitor, which raises an alert when it stops hearing from this server
+# (server down, timer broken, wpatrol failing). Findings on the sites are
+# not a failure; a failed scan or failed notifications are. In the URLs,
+# {status} becomes up or down, {message} a short description of the scan
+# and {duration_ms} its duration. Without fail_url a failure is sent to url
+# only if it holds {status}; otherwise nothing is sent and the monitor
+# notices the missing heartbeat.
+# heartbeat:
+#   # Uptime Kuma, Push monitor:
+#   url: https://kuma.example.com/api/push/TOKEN?status={status}&msg={message}&ping={duration_ms}
+#   # healthchecks.io: url https://hc-ping.com/UUID, fail_url .../fail.
+#   # Better Stack: url .../api/v1/heartbeat/TOKEN, fail_url .../fail.
 
 # Ask the web server what it really serves: whether the dumps, backups and
 # logs found are downloadable (their severity is raised, or lowered when the

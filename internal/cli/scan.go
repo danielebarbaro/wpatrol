@@ -73,6 +73,21 @@ func newScanCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			started := time.Now()
+			// The heartbeat of the scheduled scans: findings and checks that
+			// could not run are a scan that did its job; failure is set
+			// when wpatrol could not (see the end of this function).
+			var failure string
+			var rep checks.Report
+			if sendNotifications && cfg.Heartbeat != nil && partialScan(cmd) == "" {
+				defer func() {
+					var ee exitError
+					if err != nil && !errors.As(err, &ee) && failure == "" {
+						failure = err.Error()
+					}
+					sendHeartbeat(ctx, cmd, cfg, heartbeatResult(rep, failure, time.Since(started)))
+				}()
+			}
 			if sendNotifications && len(cfg.Channels()) == 0 {
 				return errors.New("--notify: no notification channel configured (see `wpatrol config example`)")
 			}
@@ -82,7 +97,6 @@ func newScanCmd() *cobra.Command {
 					return err
 				}
 			}
-			started := time.Now()
 			eventsFailed := false
 			res, err := flags.find(cmd, cfg)
 			if err != nil {
@@ -96,7 +110,7 @@ func newScanCmd() *cobra.Command {
 			env.WordfenceFeedURL = os.Getenv("WPATROL_WORDFENCE_FEED_URL")
 			env.FeedInBackground = schedule.FeedJobInstalled("", config.UserMode())
 			skips := checks.NewSkips(cfg.Skip)
-			rep := checks.RunWith(ctx, res, checks.Default(env), skips)
+			rep = checks.RunWith(ctx, res, checks.Default(env), skips)
 			checks.Ignore(&rep, checks.NormalizeIgnore(cfg.Ignore))
 
 			if cfg.Events.Enabled() {
@@ -107,6 +121,7 @@ func newScanCmd() *cobra.Command {
 					fmt.Fprintln(cmd.ErrOrStderr(), errOut.paint(ansiRed, "events not recorded: "+err.Error()))
 					fmt.Fprintln(cmd.ErrOrStderr(), errOut.dim("They will be recorded at the next run."))
 					eventsFailed = true
+					failure = "events not recorded"
 				}
 			}
 
@@ -132,6 +147,7 @@ func newScanCmd() *cobra.Command {
 				if err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), errOut.paint(ansiRed, "notification failed: "+err.Error()))
 					fmt.Fprintln(cmd.ErrOrStderr(), errOut.dim("The problems will be notified again at the next run."))
+					failure = "notification failed: " + err.Error()
 					return exitError{ExitError}
 				}
 			}
