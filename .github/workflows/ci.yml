@@ -1,11 +1,12 @@
 name: CI
 
+# No path filters: test and release-check are required to merge, and a
+# workflow skipped by a filter never reports them, which would block pull
+# requests that change only documentation.
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md"]
   pull_request:
-    paths-ignore: ["**.md"]
 
 permissions:
   contents: read
