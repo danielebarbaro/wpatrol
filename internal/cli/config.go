@@ -2,11 +2,13 @@ package cli
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/encodia/wpatrol/internal/config"
+	"github.com/encodia/wpatrol/internal/heartbeat"
 )
 
 func newConfigCmd() *cobra.Command {
@@ -79,8 +81,29 @@ func newConfigCmd() *cobra.Command {
 				evs = []string{"off"}
 			}
 			fmt.Fprintf(w, "  events:        %s\n", strings.Join(evs, ", "))
+			hb := "off"
+			if h := cfg.Heartbeat; h != nil {
+				// Only the host: the URL holds the token.
+				hb = "on, to " + hostOf(h.URL)
+				switch {
+				case h.FailURL != "":
+					hb += ", failures to " + hostOf(h.FailURL)
+				case strings.Contains(h.URL, heartbeat.PlaceholderStatus):
+					hb += ", failures with {status}"
+				default:
+					hb += ", failures not reported (the heartbeat stops)"
+				}
+			}
+			fmt.Fprintf(w, "  heartbeat:     %s\n", hb)
 			return nil
 		},
 	})
 	return cmd
+}
+
+func hostOf(raw string) string {
+	if u, err := url.Parse(raw); err == nil {
+		return u.Host
+	}
+	return "?"
 }

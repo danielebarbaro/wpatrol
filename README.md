@@ -20,7 +20,7 @@
 
 - **It watches from outside the site.** Security plugins run inside WordPress, so a compromised site can switch them off or fool them. wpatrol never runs the code of the sites: it reads their files as text and their database read-only (see [Principles](#principles)).
 - **Every site on the server, nothing to set up per site.** Classic installations, Bedrock, Radicle and RunCloud apps are found by themselves, and a new site is checked from the next scan.
-- **It tells you what is new.** Every problem is notified once, the alert says when it is resolved, and a weekly summary per server confirms that wpatrol is still running.
+- **It tells you what is new.** Every problem is notified once, the alert says when it is resolved, a weekly summary per server confirms that wpatrol is still running, and a [heartbeat](#heartbeat-dead-mans-switch) lets Uptime Kuma, healthchecks.io and similar monitors raise an alert when it stops.
 - **Few false positives.** Precise signatures of known malware instead of generic patterns: on 15 of the most popular plugins (about 24,000 PHP files) it reports nothing. [Levels](#levels), as in PHPStan, choose how much to see.
 - **Made to fit in.** JSON output, exit codes for scripts, and events for Wazuh and other SIEMs.
 - **Releases you can verify.** Signed with minisign, with build provenance and an SBOM; `self-update` refuses any release not signed with the wpatrol key.
@@ -781,6 +781,31 @@ sudo wpatrol notify test    # sends a test message to every channel
 
 If a Discord or Slack webhook cannot be reached, its URL does not appear in errors, because it contains the access token.
 
+### Heartbeat (dead man's switch)
+
+The summary tells you that wpatrol stopped only when you notice that it did not arrive. A **heartbeat** makes a monitor tell you, within hours: after every scheduled scan wpatrol requests a URL of the monitor, and when the requests stop (server down, timer broken, wpatrol failing) the monitor raises the alert.
+
+```yaml
+heartbeat:
+  url: https://kuma.example.com/api/push/TOKEN?status={status}&msg={message}&ping={duration_ms}
+  # fail_url: ...   # where to report a failed scan, if the monitor has a separate URL
+```
+
+- **When.** After every `scan --notify` of the whole server, as the scheduled scans are; not after scans with `--root`, `--exclude` or `--max-depth`. Set the period of the monitor a little above the time between scans (with scans at 05:00 and 14:00, 16 hours).
+- **Up or down.** Findings on the sites and checks that could not run are a scan that did its job: up. A scan that failed, notifications or events that could not be sent are down. A failure goes to `fail_url`; without it, to `url` if it holds `{status}`; otherwise nothing is sent and the monitor notices the missing heartbeat.
+- **Placeholders** in both URLs: `{status}` (`up` or `down`), `{message}` (for example "12 site(s), 3 finding(s)", or the error) and `{duration_ms}` (duration of the scan).
+- **Trying it.** `sudo wpatrol notify test` sends a heartbeat too; `wpatrol config check` shows where it goes.
+- The URL lets anyone report for this server: keep the configuration readable by root only. It never appears in errors.
+
+| Monitor | `url` | `fail_url` |
+|---|---|---|
+| Uptime Kuma (Push monitor) | `https://<kuma>/api/push/<token>?status={status}&msg={message}&ping={duration_ms}` | not needed |
+| healthchecks.io | `https://hc-ping.com/<uuid>` | `https://hc-ping.com/<uuid>/fail` |
+| Better Stack | the heartbeat URL it shows (`…/api/v1/heartbeat/<token>`) | the same URL followed by `/fail` |
+| Cronitor | `https://cronitor.link/p/<key>/<monitor>?state=complete` | `https://cronitor.link/p/<key>/<monitor>?state=fail` |
+
+Other services work the same way: copy the URL they give for the heartbeat.
+
 ## How installations are found
 
 A directory is a WordPress core if it contains both `wp-includes/version.php` and `wp-settings.php`. From the core, wpatrol tells the layout from the files around it:
@@ -888,7 +913,8 @@ wpatrol runs on your servers and sends data about the sites to nobody but you. I
 - **Wordfence Intelligence**, if you set the key: wpatrol downloads the whole feed and compares on the server, sending nothing about the sites;
 - **GitHub**: checking for and downloading new versions;
 - the **notification channels** you configure (Discord, Slack, your SMTP server, Amazon SES), which receive the problems found;
-- the **sites themselves**, only with the optional HTTP checks.
+- the **sites themselves**, only with the optional HTTP checks;
+- the **heartbeat monitor**, if you configure one: it receives the status of the scan, the number of sites and findings and the duration, or the error.
 
 The state (notified problems, approved references with the logins and emails of administrators, caches) stays in the state directory of the server, readable by root only.
 

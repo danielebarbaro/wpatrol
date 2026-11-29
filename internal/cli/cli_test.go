@@ -3,6 +3,9 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,5 +113,35 @@ func TestScanOutputFileAndSchedule(t *testing.T) {
 	run(t, "scan", "--config", cfg, "--root", t.TempDir(), "--notify", "--scheduled", now+"@UTC", "--output-file", out)
 	if data, _ := os.ReadFile(out); !strings.Contains(string(data), "error: --notify: no notification channel") {
 		t.Errorf("error not written to the file: %q", data)
+	}
+}
+
+func TestScanHeartbeat(t *testing.T) {
+	var beats []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		beats = append(beats, r.URL.Query().Get("status")+": "+r.URL.Query().Get("msg"))
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	// Email to a closed port: nothing to send succeeds, a message fails.
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	os.WriteFile(cfg, []byte(fmt.Sprintf(`
+state_dir: %s
+discovery: {roots: [%s]}
+notify:
+  update_check: false
+  summary: off
+  email: {host: 127.0.0.1, port: 1, security: none, from: a@example.com, to: [b@example.com]}
+heartbeat:
+  url: %s/push?status={status}&msg={message}
+`, t.TempDir(), t.TempDir(), srv.URL)), 0o600)
+
+	run(t, "scan", "--config", cfg, "--notify")
+	run(t, "scan", "--config", cfg, "--notify", "--summary")
+	// A partial scan is not the scheduled one: no heartbeat.
+	run(t, "scan", "--config", cfg, "--notify", "--root", t.TempDir())
+
+	if len(beats) != 2 || beats[0] != "up: 0 site(s), 0 finding(s)" || !strings.HasPrefix(beats[1], "down: notification failed: ") {
+		t.Errorf("unexpected heartbeats:\n%s", strings.Join(beats, "\n"))
 	}
 }

@@ -134,17 +134,20 @@ func TestExplicitMissingFileFails(t *testing.T) {
 
 func TestInvalidConfigs(t *testing.T) {
 	cases := map[string]string{
-		"unknown key":      "notifyy: {}",
-		"bad severity":     "notify: {min_severity: urgent}",
-		"http webhook":     "notify: {discord: {webhook_url: 'http://discord.com/x'}}",
-		"http slack":       "notify: {slack: {webhook_url: 'http://hooks.slack.com/x'}}",
-		"email incomplete": "notify: {email: {host: smtp.example.com}}",
-		"bad security":     "notify: {email: {host: h, from: f, to: [t], security: ssl}}",
-		"plain password":   "notify: {email: {host: h, from: f, to: [t], security: none, password: p}}",
-		"ses incomplete":   "notify: {ses: {region: eu-south-1}}",
-		"ses half keys":    "notify: {ses: {region: r, from: f, to: [t], access_key_id: AKIA}}",
-		"bad summary":      "notify: {summary: monthly}",
-		"bad summary day":  "notify: {summary_day: lunedi}",
+		"unknown key":        "notifyy: {}",
+		"bad severity":       "notify: {min_severity: urgent}",
+		"http webhook":       "notify: {discord: {webhook_url: 'http://discord.com/x'}}",
+		"http slack":         "notify: {slack: {webhook_url: 'http://hooks.slack.com/x'}}",
+		"heartbeat scheme":   "heartbeat: {url: 'ftp://monitor.example.com/x'}",
+		"heartbeat no url":   "heartbeat: {fail_url: 'https://hc-ping.com/u/fail'}",
+		"heartbeat bad fail": "heartbeat: {url: 'https://hc-ping.com/u', fail_url: 'hc-ping.com/u/fail'}",
+		"email incomplete":   "notify: {email: {host: smtp.example.com}}",
+		"bad security":       "notify: {email: {host: h, from: f, to: [t], security: ssl}}",
+		"plain password":     "notify: {email: {host: h, from: f, to: [t], security: none, password: p}}",
+		"ses incomplete":     "notify: {ses: {region: eu-south-1}}",
+		"ses half keys":      "notify: {ses: {region: r, from: f, to: [t], access_key_id: AKIA}}",
+		"bad summary":        "notify: {summary: monthly}",
+		"bad summary day":    "notify: {summary_day: lunedi}",
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -172,6 +175,21 @@ func TestWorldReadableSlackWebhookWarns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(cfg.Warnings) != 1 {
+		t.Errorf("expected a permission warning, got %v", cfg.Warnings)
+	}
+}
+
+func TestHeartbeatConfig(t *testing.T) {
+	p := writeConfig(t, "heartbeat: {url: 'http://kuma.lan:3001/api/push/T?status={status}&msg={message}'}", 0o644)
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Heartbeat == nil || cfg.Heartbeat.FailURL != "" {
+		t.Errorf("unexpected heartbeat: %+v", cfg.Heartbeat)
+	}
+	// The URL lets anyone report for this server: it is a secret.
 	if len(cfg.Warnings) != 1 {
 		t.Errorf("expected a permission warning, got %v", cfg.Warnings)
 	}
