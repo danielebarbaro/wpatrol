@@ -8,9 +8,50 @@
 
 [English](README.md) · **Italiano**
 
-Strumento a riga di comando che trova le installazioni WordPress presenti su un server e le controlla alla ricerca di compromissioni e problemi di sicurezza, inviando avvisi via email e Discord.
+**Una pattuglia di sicurezza per tutti i siti WordPress del tuo server.** Un solo binario statico trova tutte le installazioni WordPress di un server Linux e le controlla ogni giorno dall'esterno: malware, file modificati, nuovi amministratori e tutto ciò che un attaccante potrebbe scaricare. Quando compare qualcosa di nuovo, ricevi un avviso via email o Discord.
+
+<p align="center">
+  <img src="docs/images/scan.svg" alt="Output di wpatrol scan: un sito compromesso con un file del core modificato, PHP nascosto in uploads e un nuovo amministratore; un altro sito con una copia scaricabile di wp-config.php, un dump del database e una cartella .git nella web root" width="880">
+</p>
 
 > **Stato:** in sviluppo attivo, prima della versione 1.0. Configurazione e output possono ancora cambiare tra una versione e l'altra: le note di ogni release lo indicano.
+
+## Perché wpatrol
+
+- **Controlla dall'esterno del sito.** I plugin di sicurezza girano dentro WordPress, quindi un sito compromesso può disattivarli o ingannarli. wpatrol non esegue mai il codice dei siti: legge i file come testo e il database in sola lettura (vedi [Principi](#principi)).
+- **Tutti i siti del server, niente da configurare sito per sito.** Installazioni classiche, Bedrock, Radicle e app di RunCloud vengono trovate da sole, e un nuovo sito viene controllato dalla scansione successiva.
+- **Ti dice cosa c'è di nuovo.** Ogni problema viene notificato una volta, l'avviso dice quando è risolto e un riepilogo settimanale per server conferma che wpatrol è ancora in funzione.
+- **Pochi falsi positivi.** Firme precise di malware noti invece di pattern generici: su 15 dei plugin più diffusi (circa 24.000 file PHP) non segnala nulla. I [livelli](#livelli), come in PHPStan, scelgono quanto vedere.
+- **Fatto per integrarsi.** Output JSON, codici di uscita per gli script ed eventi per Wazuh e altri SIEM.
+- **Release verificabili.** Firmate con minisign, con provenienza della build e SBOM; `self-update` rifiuta qualunque release non firmata con la chiave di wpatrol.
+
+## Cosa trova
+
+| | |
+|---|---|
+| **Compromissione** | File del core, dei plugin e dei temi diversi dalle release ufficiali di wordpress.org · malware PHP e JavaScript noti (web shell, WP-VCD, Balada Injector, skimmer di carte di credito, spam SEO) · PHP nascosto in `uploads` · amministratori nuovi o promossi · indirizzo del sito cambiato · codice iniettato nel database · eventi cron sospetti |
+| **Esposizione** | Vulnerabilità note di core, plugin e temi (Wordfence Intelligence, chiave API gratuita) · copie scaricabili di `wp-config.php`, file `.env`, dump del database e backup · `.git` nella web root · configurazione leggibile dagli altri utenti del server · errori mostrati ai visitatori |
+| **Igiene** | WordPress senza le correzioni di sicurezza · plugin chiusi o abbandonati · PHP non più supportato · amministratori senza autenticazione a due fattori · editor di temi e plugin attivo |
+| **Manutenzione** | Salute del database: crescite anomale, opzioni in autoload pesanti, transient scaduti, code piene |
+
+L'elenco completo, con le gravità, è in [Controlli](#controlli).
+
+## Avvio rapido
+
+```sh
+# 1. Installa: verifica la release e pianifica una scansione giornaliera
+curl -fsSL https://github.com/encodia/wpatrol/releases/latest/download/install.sh | sudo sh -s -- --timezone Europe/Rome
+
+# 2. Aggiungi un webhook Discord o un account email a /etc/wpatrol/config.yaml, poi provalo
+sudo wpatrol notify test
+
+# 3. Prima scansione
+sudo wpatrol scan
+```
+
+Da qui in poi la scansione giornaliera invia gli avvisi da sola. Opzioni, installazione senza `sudo`, aggiornamento e disinstallazione sono in [Installazione](#installazione).
+
+**Indice:** [Principi](#principi) · [Installazione](#installazione) · [Utilizzo](#utilizzo) · [Livelli](#livelli) · [Controlli](#controlli) · [Configurazione](#configurazione) · [Notifiche](#notifiche) · [Come vengono trovate le installazioni](#come-vengono-trovate-le-installazioni) · [Sviluppo](#sviluppo) · [Contribuire](#contribuire) · [Privacy](#privacy) · [Licenza](#licenza-e-note-legali)
 
 ## Principi
 

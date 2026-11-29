@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="604" viewBox="0 0 880 604" role="img" aria-label="Output of sudo wpatrol scan">
+<rect width="880" height="604" rx="10" fill="#0d1117" stroke="#30363d"/>
+<circle cx="22" cy="20" r="6" fill="#ff5f57"/><circle cx="42" cy="20" r="6" fill="#febc2e"/><circle cx="62" cy="20" r="6" fill="#28c840"/>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" style="white-space:pre" fill="#e6edf3" xml:space="preserve">
+<text y="58"><tspan x="20.0" fill="#8b949e">$ </tspan><tspan x="36.8" font-weight="bold">sudo wpatrol scan</tspan></text>
+<text y="78"><tspan x="20.0" >🔍</tspan><tspan x="45.2" >Checked 3 site(s) at level 3 with: core-integrity, uploads-php, content-malware, </tspan></text>
+<text y="98"><tspan x="45.2" >plugin-integrity, outdated, sensitive-files, permissions, hardening, admin-users, database, </tspan></text>
+<text y="118"><tspan x="45.2" >db-health</tspan></text>
+<text y="138"></text>
+<text y="158"><tspan x="20.0" >📁</tspan><tspan x="45.2" font-weight="bold">blog.example.org</tspan><tspan x="196.4" fill="#8b949e">/var/www/blog.example.org/public</tspan></text>
+<text y="178"><tspan x="36.8" >🔴</tspan><tspan x="62.0" fill="#ff7b72" font-weight="bold">CRITICAL</tspan><tspan x="146.0" >PHP code hidden in a file with a non-PHP extension</tspan></text>
+<text y="198"><tspan x="146.0" fill="#8b949e">/var/www/blog.example.org/public/wp-content/uploads/2026/11/favicon_8f2a.ico</tspan></text>
+<text y="218"><tspan x="36.8" >🔴</tspan><tspan x="62.0" fill="#ff7b72" font-weight="bold">CRITICAL</tspan><tspan x="146.0" >core file differs from the official WordPress 7.1.5 release</tspan></text>
+<text y="238"><tspan x="146.0" fill="#8b949e">/var/www/blog.example.org/public/wp-includes/load.php</tspan></text>
+<text y="258"><tspan x="36.8" >🟠</tspan><tspan x="62.0" fill="#ffa657" font-weight="bold">HIGH    </tspan><tspan x="146.0" >new administrator &quot;wp-support&quot; &lt;support@mailbox.example&gt; (role administrator) </tspan></text>
+<text y="278"><tspan x="146.0" >(approve with: wpatrol approve blog.example.org)</tspan></text>
+<text y="298"><tspan x="36.8" >🟠</tspan><tspan x="62.0" fill="#ffa657" font-weight="bold">HIGH    </tspan><tspan x="146.0" >PHP file in the uploads directory</tspan></text>
+<text y="318"><tspan x="146.0" fill="#8b949e">/var/www/blog.example.org/public/wp-content/uploads/2026/11/wp-update.php</tspan></text>
+<text y="338"></text>
+<text y="358"><tspan x="20.0" >📁</tspan><tspan x="45.2" font-weight="bold">news.example.net</tspan><tspan x="196.4" fill="#8b949e">/var/www/news.example.net/public</tspan></text>
+<text y="378"><tspan x="36.8" >🔴</tspan><tspan x="62.0" fill="#ff7b72" font-weight="bold">CRITICAL</tspan><tspan x="146.0" >copy of wp-config.php served as plain text: the database password and the keys can </tspan></text>
+<text y="398"><tspan x="146.0" >be downloaded</tspan></text>
+<text y="418"><tspan x="146.0" fill="#8b949e">/var/www/news.example.net/public/wp-config.php.bak</tspan></text>
+<text y="438"><tspan x="36.8" >🟠</tspan><tspan x="62.0" fill="#ffa657" font-weight="bold">HIGH    </tspan><tspan x="146.0" >database dump (187.0 MB) inside the web root: it can be downloaded</tspan></text>
+<text y="458"><tspan x="146.0" fill="#8b949e">/var/www/news.example.net/public/backup-2026-11-20.sql</tspan></text>
+<text y="478"><tspan x="36.8" >🟡</tspan><tspan x="62.0" fill="#e3b341" font-weight="bold">MEDIUM  </tspan><tspan x="146.0" >.git directory in the web root: the code and its history can be downloaded unless </tspan></text>
+<text y="498"><tspan x="146.0" >the web server blocks it. Deploy without it, or deny access to it</tspan></text>
+<text y="518"><tspan x="146.0" fill="#8b949e">/var/www/news.example.net/public/.git</tspan></text>
+<text y="538"></text>
+<text y="558"><tspan x="20.0" >🚨</tspan><tspan x="45.2" font-weight="bold">Findings:</tspan><tspan x="129.2" fill="#ff7b72" font-weight="bold">3 critical</tspan><tspan x="213.2" >, </tspan><tspan x="230.0" fill="#ffa657" font-weight="bold">3 high</tspan><tspan x="280.4" >, </tspan><tspan x="297.2" fill="#e3b341" font-weight="bold">1 medium</tspan><tspan x="364.4" >.</tspan></text>
+<text y="578"><tspan x="20.0" fill="#8b949e">6 finding(s) below level 3 not shown: use --level max to see them all.</tspan></text>
+</g></svg>

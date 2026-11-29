@@ -8,9 +8,50 @@
 
 **English** · [Italiano](README.it.md)
 
-A command-line tool that finds the WordPress installations on a server and checks them for compromises and security problems, sending alerts by email and Discord.
+**A security patrol for every WordPress site on your server.** One static binary finds every WordPress installation on a Linux server and checks them every day from the outside, for malware, modified files, new administrators and anything an attacker could download. When something new turns up, you get an alert by email or Discord.
+
+<p align="center">
+  <img src="docs/images/scan.svg" alt="wpatrol scan output: a compromised site with a modified core file, PHP hidden in uploads and a new administrator; another site with a downloadable copy of wp-config.php, a database dump and a .git directory in the web root" width="880">
+</p>
 
 > **Status:** in active development, before version 1.0. Configuration and output may still change between versions: the notes of each release say so.
+
+## Why wpatrol
+
+- **It watches from outside the site.** Security plugins run inside WordPress, so a compromised site can switch them off or fool them. wpatrol never runs the code of the sites: it reads their files as text and their database read-only (see [Principles](#principles)).
+- **Every site on the server, nothing to set up per site.** Classic installations, Bedrock, Radicle and RunCloud apps are found by themselves, and a new site is checked from the next scan.
+- **It tells you what is new.** Every problem is notified once, the alert says when it is resolved, and a weekly summary per server confirms that wpatrol is still running.
+- **Few false positives.** Precise signatures of known malware instead of generic patterns: on 15 of the most popular plugins (about 24,000 PHP files) it reports nothing. [Levels](#levels), as in PHPStan, choose how much to see.
+- **Made to fit in.** JSON output, exit codes for scripts, and events for Wazuh and other SIEMs.
+- **Releases you can verify.** Signed with minisign, with build provenance and an SBOM; `self-update` refuses any release not signed with the wpatrol key.
+
+## What it finds
+
+| | |
+|---|---|
+| **Compromise** | Core, plugin and theme files that differ from the official wordpress.org releases · known PHP and JavaScript malware (web shells, WP-VCD, Balada Injector, card skimmers, SEO spam) · PHP hidden in `uploads` · new or promoted administrators · changed site address · code injected in the database · suspicious cron events |
+| **Exposure** | Known vulnerabilities of core, plugins and themes (Wordfence Intelligence, free API key) · downloadable copies of `wp-config.php`, `.env` files, database dumps and backups · `.git` in the web root · configuration readable by other users of the server · errors shown to visitors |
+| **Hygiene** | WordPress without its security fixes · closed or abandoned plugins · PHP out of support · administrators without two-factor authentication · theme and plugin editor on |
+| **Maintenance** | Database health: unusual growth, heavy autoloaded options, expired transients, full queues |
+
+The full list, with severities, is under [Checks](#checks).
+
+## Quick start
+
+```sh
+# 1. Install: verifies the release and schedules a daily scan
+curl -fsSL https://github.com/encodia/wpatrol/releases/latest/download/install.sh | sudo sh -s -- --timezone Europe/Rome
+
+# 2. Add a Discord webhook or an email account to /etc/wpatrol/config.yaml, then try it
+sudo wpatrol notify test
+
+# 3. First scan
+sudo wpatrol scan
+```
+
+From then on the daily scan sends alerts by itself. Options, installing without `sudo`, updating and uninstalling are under [Installation](#installation).
+
+**Contents:** [Principles](#principles) · [Installation](#installation) · [Usage](#usage) · [Levels](#levels) · [Checks](#checks) · [Configuration](#configuration) · [Notifications](#notifications) · [How installations are found](#how-installations-are-found) · [Development](#development) · [Contributing](#contributing) · [Privacy](#privacy) · [License](#license-and-legal-notes)
 
 ## Principles
 
