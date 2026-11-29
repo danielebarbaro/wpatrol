@@ -4,6 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/encodia/wpatrol)](https://github.com/encodia/wpatrol/releases/latest)
 [![License](https://img.shields.io/github/license/encodia/wpatrol)](LICENSE)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/encodia/wpatrol/badge)](https://scorecard.dev/viewer/?uri=github.com/encodia/wpatrol)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17246/badge)](https://www.bestpractices.dev/projects/17246)
 
 **English** · [Italiano](README.it.md)
 
