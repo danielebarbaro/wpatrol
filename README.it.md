@@ -8,7 +8,7 @@
 
 [English](README.md) · **Italiano**
 
-**Una pattuglia di sicurezza per tutti i siti WordPress del tuo server.** Un solo binario statico trova tutte le installazioni WordPress di un server Linux e le controlla ogni giorno dall'esterno: malware, file modificati, nuovi amministratori e tutto ciò che un attaccante potrebbe scaricare. Quando compare qualcosa di nuovo, ricevi un avviso via email o Discord.
+**Una pattuglia di sicurezza per tutti i siti WordPress del tuo server.** Un solo binario statico trova tutte le installazioni WordPress di un server Linux e le controlla ogni giorno dall'esterno: malware, file modificati, nuovi amministratori e tutto ciò che un attaccante potrebbe scaricare. Quando compare qualcosa di nuovo, ricevi un avviso via email, Discord o Slack.
 
 <p align="center">
   <img src="docs/images/scan.svg" alt="Output di wpatrol scan: un sito compromesso con un file del core modificato, PHP nascosto in uploads e un nuovo amministratore; un altro sito con una copia scaricabile di wp-config.php, un dump del database e una cartella .git nella web root" width="880">
@@ -42,7 +42,7 @@ L'elenco completo, con le gravità, è in [Controlli](#controlli).
 # 1. Installa: verifica la release e pianifica una scansione giornaliera
 curl -fsSL https://github.com/encodia/wpatrol/releases/latest/download/install.sh | sudo sh -s -- --timezone Europe/Rome
 
-# 2. Aggiungi un webhook Discord o un account email a /etc/wpatrol/config.yaml, poi provalo
+# 2. Aggiungi un webhook Discord o Slack, oppure un account email, a /etc/wpatrol/config.yaml, poi provalo
 sudo wpatrol notify test
 
 # 3. Prima scansione
@@ -178,7 +178,7 @@ Cosa viene rimosso:
 Senza `--purge` configurazione e stato restano sul server. Serve per reinstallare wpatrol più avanti senza rifare la configurazione e senza ricevere di nuovo le notifiche già inviate.
 
 **Fuori dal server**, se il server non deve più inviare notifiche:
-- su Discord cancella il webhook usato solo da quel server (Impostazioni del canale → Integrazioni → Webhook);
+- su Discord cancella il webhook usato solo da quel server (Impostazioni del canale → Integrazioni → Webhook); su Slack rimuovi il suo webhook dall'app Slack (Incoming Webhooks);
 - per Amazon SES con chiavi di accesso, disattiva o cancella le chiavi dell'utente IAM dedicato a quel server;
 - se il server non c'è più, aspettati che non arrivi più il suo riepilogo settimanale: è normale.
 
@@ -266,7 +266,7 @@ wpatrol scan --level max    # tutto
   - **manutenzione**: la salute del sito (`db-health`, plugin attivi mancanti su disco).
 
   La categoria compare nel JSON e negli eventi.
-- **Livello indicato.** La scansione lo indica nella prima riga ("Checked 12 site(s) at level 3"). Le notifiche lo indicano in fondo: nel piè di pagina su Discord, nella firma dell'email.
+- **Livello indicato.** La scansione lo indica nella prima riga ("Checked 12 site(s) at level 3"). Le notifiche lo indicano in fondo: nel piè di pagina dei messaggi Discord e Slack, nella firma dell'email.
 - **Fuori livello.** La scansione dice quante segnalazioni sono sotto il livello e non vengono mostrate; il riepilogo periodico ne riporta il numero. Il codice di uscita, le notifiche e il riepilogo periodico considerano solo quelle mostrate.
 - **Eventi.** Gli eventi per il SIEM contengono sempre tutto, indipendentemente dal livello: il filtro si fa lì.
 - **Controlli non riusciti.** I "non eseguito" si vedono a ogni livello: sono buchi nella copertura, non problemi del sito.
@@ -664,8 +664,25 @@ Le opzioni, tutte facoltative:
 Con `wpatrol scan --notify` i problemi vengono inviati ai canali configurati in `notify`:
 
 - **Discord**, tramite webhook (`notify.discord.webhook_url`). Un messaggio con un riquadro per sito, colorato in base alla gravità più alta.
+- **Slack**, tramite incoming webhook (`notify.slack.webhook_url`). Un messaggio con un allegato per sito, colorato allo stesso modo.
 - **Email**, tramite SMTP (`notify.email`) con STARTTLS (porta 587), TLS (porta 465) oppure in chiaro verso un relay locale. Il messaggio è in testo semplice.
 - **Email tramite Amazon SES** (`notify.ses`), usando l'API di SES invece di SMTP. Stesso contenuto dell'email SMTP.
+
+### Slack
+
+Slack invia i messaggi a un canale tramite un *incoming webhook* di un'app Slack:
+
+1. su [api.slack.com/apps](https://api.slack.com/apps) crea un'app ("From scratch") nel tuo workspace;
+2. in **Incoming Webhooks** attivali, poi **Add New Webhook** e scegli il canale;
+3. copia l'URL del webhook nella configurazione e provalo con `sudo wpatrol notify test`.
+
+```yaml
+notify:
+  slack:
+    webhook_url: https://hooks.slack.com/services/...
+```
+
+Una sola app può avere un webhook per ogni server, così un server si può escludere rimuovendo solo il suo webhook. Il testo preso dai siti (messaggi, percorsi, nomi dei siti) viene neutralizzato: non può menzionare `@channel` o utenti, né diventare un link.
 
 ### Amazon SES
 
@@ -762,7 +779,7 @@ Per verificare la configurazione:
 sudo wpatrol notify test    # invia un messaggio di prova a ogni canale
 ```
 
-Se il webhook di Discord non è raggiungibile, l'URL non compare negli errori, perché contiene il token di accesso.
+Se un webhook di Discord o Slack non è raggiungibile, l'URL non compare negli errori, perché contiene il token di accesso.
 
 ## Come vengono trovate le installazioni
 
@@ -847,7 +864,7 @@ internal/integrity/  checksum ufficiali di plugin e temi, riferimenti per quelli
 internal/phpver/     confronto delle versioni come version_compare di PHP
 internal/findings/   problemi trovati (gravità, file, messaggio) e controlli non eseguiti
 internal/config/     lettura e validazione del file di configurazione
-internal/notify/     notifiche Discord ed email, memoria dei problemi già inviati
+internal/notify/     notifiche Discord, Slack ed email, memoria dei problemi già inviati
 internal/events/     eventi JSON per i SIEM
 internal/schedule/   systemd timer e cron per la scansione giornaliera
 internal/update/     self-update con verifica della firma minisign
@@ -875,7 +892,7 @@ wpatrol gira sui tuoi server e non invia a nessuno dati sui siti, tranne a te. L
 - **api.wordpress.org** e **downloads.wordpress.org**: checksum del core, di plugin e temi, informazioni sulle release. Le richieste contengono solo versioni e nomi pubblici (slug) di core, plugin e temi;
 - **Wordfence Intelligence**, se configuri la chiave: wpatrol scarica l'intero feed e fa il confronto sul server, senza inviare nulla sui siti;
 - **GitHub**: controllo e download delle nuove versioni;
-- i **canali di notifica** che configuri (Discord, il tuo server SMTP, Amazon SES), che ricevono i problemi trovati;
+- i **canali di notifica** che configuri (Discord, Slack, il tuo server SMTP, Amazon SES), che ricevono i problemi trovati;
 - i **siti stessi**, solo con i controlli HTTP opzionali.
 
 Lo stato (problemi notificati, riferimenti approvati con login ed email degli amministratori, cache) resta nella cartella di stato del server, leggibile solo da root.

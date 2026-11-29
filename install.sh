@@ -219,7 +219,7 @@ fi
 say ""
 say "Next steps:"
 if [ "$NEW_CONFIG" -eq 1 ]; then
-	say "  1. edit $CONFIG_DIR/config.yaml (Discord webhook, email or SES)"
+	say "  1. edit $CONFIG_DIR/config.yaml (Discord or Slack webhook, email or SES)"
 	say "  2. $CMD notify test      # check the notifications"
 	say "  3. $CMD scan             # first scan, results on screen"
 else
