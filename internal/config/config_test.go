@@ -30,6 +30,8 @@ notify:
   report_unchecked: false
   discord:
     webhook_url: https://discord.com/api/webhooks/1/abc
+  slack:
+    webhook_url: https://hooks.slack.com/services/T0/B0/abc
   email:
     host: smtp.example.com
     security: tls
@@ -48,7 +50,7 @@ notify:
 	if cfg.Notify.Email.Port != 465 {
 		t.Errorf("tls should default to port 465, got %d", cfg.Notify.Email.Port)
 	}
-	if got := strings.Join(cfg.Channels(), ","); got != "discord,email" {
+	if got := strings.Join(cfg.Channels(), ","); got != "discord,slack,email" {
 		t.Errorf("channels = %s", got)
 	}
 	if len(cfg.Warnings) != 0 {
@@ -135,6 +137,7 @@ func TestInvalidConfigs(t *testing.T) {
 		"unknown key":      "notifyy: {}",
 		"bad severity":     "notify: {min_severity: urgent}",
 		"http webhook":     "notify: {discord: {webhook_url: 'http://discord.com/x'}}",
+		"http slack":       "notify: {slack: {webhook_url: 'http://hooks.slack.com/x'}}",
 		"email incomplete": "notify: {email: {host: smtp.example.com}}",
 		"bad security":     "notify: {email: {host: h, from: f, to: [t], security: ssl}}",
 		"plain password":   "notify: {email: {host: h, from: f, to: [t], security: none, password: p}}",
@@ -154,6 +157,17 @@ func TestInvalidConfigs(t *testing.T) {
 
 func TestWorldReadableSecretsWarn(t *testing.T) {
 	p := writeConfig(t, "notify: {discord: {webhook_url: 'https://discord.com/api/webhooks/1/x'}}", 0o644)
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Warnings) != 1 {
+		t.Errorf("expected a permission warning, got %v", cfg.Warnings)
+	}
+}
+
+func TestWorldReadableSlackWebhookWarns(t *testing.T) {
+	p := writeConfig(t, "notify: {slack: {webhook_url: 'https://hooks.slack.com/services/T0/B0/x'}}", 0o644)
 	cfg, err := Load(p)
 	if err != nil {
 		t.Fatal(err)

@@ -26,6 +26,9 @@ func FromConfig(cfg *config.Config) []Notifier {
 	if d := cfg.Notify.Discord; d != nil {
 		out = append(out, Discord{WebhookURL: d.WebhookURL, HTTP: &http.Client{Timeout: 30 * time.Second}})
 	}
+	if s := cfg.Notify.Slack; s != nil {
+		out = append(out, Slack{WebhookURL: s.WebhookURL, HTTP: &http.Client{Timeout: 30 * time.Second}})
+	}
 	if e := cfg.Notify.Email; e != nil {
 		out = append(out, Email{
 			Host: e.Host, Port: e.Port, Username: e.Username, Password: e.Password,

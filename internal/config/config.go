@@ -169,6 +169,7 @@ type Notify struct {
 	// SummaryDay is the weekday of the weekly summary (default: monday).
 	SummaryDay string   `yaml:"summary_day"`
 	Discord    *Discord `yaml:"discord"`
+	Slack      *Slack   `yaml:"slack"`
 	Email      *Email   `yaml:"email"`
 	SES        *SES     `yaml:"ses"`
 }
@@ -185,6 +186,11 @@ type SES struct {
 
 // Discord sends notifications to a Discord channel through a webhook.
 type Discord struct {
+	WebhookURL string `yaml:"webhook_url"`
+}
+
+// Slack sends notifications to a Slack channel through an incoming webhook.
+type Slack struct {
 	WebhookURL string `yaml:"webhook_url"`
 }
 
@@ -337,6 +343,12 @@ func (c *Config) validate() error {
 			return errors.New("notify.discord.webhook_url must be an https:// URL")
 		}
 	}
+	if sl := c.Notify.Slack; sl != nil {
+		u, err := url.Parse(sl.WebhookURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return errors.New("notify.slack.webhook_url must be an https:// URL")
+		}
+	}
 	if e := c.Notify.Email; e != nil {
 		var missing []string
 		if e.Host == "" {
@@ -382,7 +394,7 @@ func (c *Config) validate() error {
 }
 
 func (c *Config) hasSecrets() bool {
-	return c.Notify.Discord != nil || c.Vulnerabilities.WordfenceAPIKey != "" ||
+	return c.Notify.Discord != nil || c.Notify.Slack != nil || c.Vulnerabilities.WordfenceAPIKey != "" ||
 		(c.Notify.Email != nil && c.Notify.Email.Password != "") ||
 		(c.Notify.SES != nil && c.Notify.SES.SecretAccessKey != "")
 }
@@ -415,6 +427,9 @@ func (c *Config) Channels() []string {
 	var out []string
 	if c.Notify.Discord != nil {
 		out = append(out, "discord")
+	}
+	if c.Notify.Slack != nil {
+		out = append(out, "slack")
 	}
 	if c.Notify.Email != nil {
 		out = append(out, "email")
@@ -484,6 +499,10 @@ notify:
 
   # discord:
   #   webhook_url: https://discord.com/api/webhooks/...
+
+  # Slack incoming webhook of a Slack app, for one channel.
+  # slack:
+  #   webhook_url: https://hooks.slack.com/services/...
 
   # email:
   #   host: smtp.example.com
