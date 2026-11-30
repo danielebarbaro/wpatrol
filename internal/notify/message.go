@@ -1,4 +1,4 @@
-// Package notify sends scan results to Discord, to Slack and by email.
+// Package notify sends scan results to Discord, Slack, Telegram and by email.
 package notify
 
 import (
