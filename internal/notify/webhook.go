@@ -3,6 +3,7 @@ package notify
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -70,13 +71,34 @@ func (w webhook) post(ctx context.Context, body []byte) (time.Duration, error) {
 		return 0, nil
 	case resp.StatusCode == http.StatusTooManyRequests:
 		wait := time.Second
-		if s, err := strconv.ParseFloat(resp.Header.Get("Retry-After"), 64); err == nil && s > 0 && s <= 30 {
+		s, err := strconv.ParseFloat(resp.Header.Get("Retry-After"), 64)
+		if err != nil {
+			// Telegram gives the wait in the body.
+			var reply apiReply
+			if json.Unmarshal(msg, &reply) == nil && reply.Parameters.RetryAfter > 0 {
+				s, err = float64(reply.Parameters.RetryAfter), nil
+			}
+		}
+		if err == nil && s > 0 && s <= 30 {
 			wait = time.Duration(s * float64(time.Second))
 		}
 		return wait, fmt.Errorf("%s: rate limited (HTTP 429)", w.name)
 	default:
-		return 0, fmt.Errorf("%s: HTTP %d: %s", w.name, resp.StatusCode, strings.ReplaceAll(strings.TrimSpace(string(msg)), w.url, "<webhook>"))
+		text := strings.TrimSpace(string(msg))
+		var reply apiReply
+		if json.Unmarshal(msg, &reply) == nil && reply.Description != "" {
+			text = reply.Description
+		}
+		return 0, fmt.Errorf("%s: HTTP %d: %s", w.name, resp.StatusCode, strings.ReplaceAll(text, w.url, "<webhook>"))
 	}
+}
+
+// apiReply is the error of APIs that answer in JSON (Telegram).
+type apiReply struct {
+	Description string `json:"description"`
+	Parameters  struct {
+		RetryAfter int `json:"retry_after"`
+	} `json:"parameters"`
 }
 
 func redact(err error, secret string) string {

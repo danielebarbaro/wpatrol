@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -178,11 +179,12 @@ type Notify struct {
 	// Summary sends a status report per server: weekly (default), daily or off.
 	Summary string `yaml:"summary"`
 	// SummaryDay is the weekday of the weekly summary (default: monday).
-	SummaryDay string   `yaml:"summary_day"`
-	Discord    *Discord `yaml:"discord"`
-	Slack      *Slack   `yaml:"slack"`
-	Email      *Email   `yaml:"email"`
-	SES        *SES     `yaml:"ses"`
+	SummaryDay string    `yaml:"summary_day"`
+	Discord    *Discord  `yaml:"discord"`
+	Slack      *Slack    `yaml:"slack"`
+	Telegram   *Telegram `yaml:"telegram"`
+	Email      *Email    `yaml:"email"`
+	SES        *SES      `yaml:"ses"`
 }
 
 // SES sends notifications through the Amazon SES API. Without access keys
@@ -195,6 +197,11 @@ type SES struct {
 	SecretAccessKey string   `yaml:"secret_access_key"`
 }
 
+var (
+	telegramToken = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]{30,}$`)
+	telegramChat  = regexp.MustCompile(`^(-?[0-9]+|@[A-Za-z][A-Za-z0-9_]{3,})$`)
+)
+
 // Discord sends notifications to a Discord channel through a webhook.
 type Discord struct {
 	WebhookURL string `yaml:"webhook_url"`
@@ -203,6 +210,17 @@ type Discord struct {
 // Slack sends notifications to a Slack channel through an incoming webhook.
 type Slack struct {
 	WebhookURL string `yaml:"webhook_url"`
+}
+
+// Telegram sends notifications to a chat through a bot.
+type Telegram struct {
+	// BotToken is the token given by @BotFather.
+	BotToken string `yaml:"bot_token"`
+	// ChatID is the chat: a number (negative for groups and channels) or
+	// @name for a public channel.
+	ChatID string `yaml:"chat_id"`
+	// ThreadID is the topic in a group with topics (optional).
+	ThreadID int `yaml:"thread_id"`
 }
 
 // Email sends notifications through an SMTP server.
@@ -365,6 +383,17 @@ func (c *Config) validate() error {
 			}
 		}
 	}
+	if tg := c.Notify.Telegram; tg != nil {
+		if !telegramToken.MatchString(tg.BotToken) {
+			return errors.New("notify.telegram.bot_token must be the token given by @BotFather (123456:ABC...)")
+		}
+		if !telegramChat.MatchString(tg.ChatID) {
+			return errors.New("notify.telegram.chat_id must be the number of the chat (e.g. -1001234567890) or @channelname")
+		}
+		if tg.ThreadID < 0 {
+			return errors.New("notify.telegram.thread_id must be the number of a topic")
+		}
+	}
 	if sl := c.Notify.Slack; sl != nil {
 		u, err := url.Parse(sl.WebhookURL)
 		if err != nil || u.Scheme != "https" || u.Host == "" {
@@ -416,7 +445,7 @@ func (c *Config) validate() error {
 }
 
 func (c *Config) hasSecrets() bool {
-	return c.Notify.Discord != nil || c.Notify.Slack != nil || c.Heartbeat != nil || c.Vulnerabilities.WordfenceAPIKey != "" ||
+	return c.Notify.Discord != nil || c.Notify.Slack != nil || c.Notify.Telegram != nil || c.Heartbeat != nil || c.Vulnerabilities.WordfenceAPIKey != "" ||
 		(c.Notify.Email != nil && c.Notify.Email.Password != "") ||
 		(c.Notify.SES != nil && c.Notify.SES.SecretAccessKey != "")
 }
@@ -452,6 +481,9 @@ func (c *Config) Channels() []string {
 	}
 	if c.Notify.Slack != nil {
 		out = append(out, "slack")
+	}
+	if c.Notify.Telegram != nil {
+		out = append(out, "telegram")
 	}
 	if c.Notify.Email != nil {
 		out = append(out, "email")
@@ -525,6 +557,13 @@ notify:
   # Slack incoming webhook of a Slack app, for one channel.
   # slack:
   #   webhook_url: https://hooks.slack.com/services/...
+
+  # Telegram bot (create it with @BotFather) and the chat it writes to: a
+  # private chat, a group or a channel where the bot is an administrator.
+  # telegram:
+  #   bot_token: "123456789:AA..."
+  #   chat_id: "-1001234567890"   # or "@channelname" for a public channel
+  #   # thread_id: 42             # topic, in a group with topics
 
   # email:
   #   host: smtp.example.com

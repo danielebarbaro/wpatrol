@@ -32,6 +32,9 @@ notify:
     webhook_url: https://discord.com/api/webhooks/1/abc
   slack:
     webhook_url: https://hooks.slack.com/services/T0/B0/abc
+  telegram:
+    bot_token: 123456789:fake-token-for-wpatrol-tests-only
+    chat_id: -1001234567890
   email:
     host: smtp.example.com
     security: tls
@@ -44,13 +47,16 @@ notify:
 	if err != nil {
 		t.Fatal(err)
 	}
+	if tg := cfg.Notify.Telegram; tg.ChatID != "-1001234567890" {
+		t.Errorf("an unquoted chat_id must be read as text: %+v", tg)
+	}
 	if cfg.ServerName != "web-01" || cfg.MinSeverity() != findings.High || *cfg.Notify.ReportUnchecked {
 		t.Errorf("unexpected config: %+v", cfg)
 	}
 	if cfg.Notify.Email.Port != 465 {
 		t.Errorf("tls should default to port 465, got %d", cfg.Notify.Email.Port)
 	}
-	if got := strings.Join(cfg.Channels(), ","); got != "discord,slack,email" {
+	if got := strings.Join(cfg.Channels(), ","); got != "discord,slack,telegram,email" {
 		t.Errorf("channels = %s", got)
 	}
 	if len(cfg.Warnings) != 0 {
@@ -138,6 +144,9 @@ func TestInvalidConfigs(t *testing.T) {
 		"bad severity":       "notify: {min_severity: urgent}",
 		"http webhook":       "notify: {discord: {webhook_url: 'http://discord.com/x'}}",
 		"http slack":         "notify: {slack: {webhook_url: 'http://hooks.slack.com/x'}}",
+		"telegram token":     "notify: {telegram: {bot_token: 'abc', chat_id: '1'}}",
+		"telegram chat":      "notify: {telegram: {bot_token: '123456789:fake-token-for-wpatrol-tests-only', chat_id: 'my group'}}",
+		"telegram no chat":   "notify: {telegram: {bot_token: '123456789:fake-token-for-wpatrol-tests-only'}}",
 		"heartbeat scheme":   "heartbeat: {url: 'ftp://monitor.example.com/x'}",
 		"heartbeat no url":   "heartbeat: {fail_url: 'https://hc-ping.com/u/fail'}",
 		"heartbeat bad fail": "heartbeat: {url: 'https://hc-ping.com/u', fail_url: 'hc-ping.com/u/fail'}",

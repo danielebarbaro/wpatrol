@@ -8,7 +8,7 @@
 
 **English** · [Italiano](README.it.md)
 
-**A security patrol for every WordPress site on your server.** One static binary finds every WordPress installation on a Linux server and checks them every day from the outside, for malware, modified files, new administrators and anything an attacker could download. When something new turns up, you get an alert by email, Discord or Slack.
+**A security patrol for every WordPress site on your server.** One static binary finds every WordPress installation on a Linux server and checks them every day from the outside, for malware, modified files, new administrators and anything an attacker could download. When something new turns up, you get an alert by email, Discord, Slack or Telegram.
 
 <p align="center">
   <img src="docs/images/scan.svg" alt="wpatrol scan output: a compromised site with a modified core file, PHP hidden in uploads and a new administrator; another site with a downloadable copy of wp-config.php, a database dump and a .git directory in the web root" width="880">
@@ -42,7 +42,7 @@ The full list, with severities, is under [Checks](#checks).
 # 1. Install: verifies the release and schedules a daily scan
 curl -fsSL https://github.com/encodia/wpatrol/releases/latest/download/install.sh | sudo sh -s -- --timezone Europe/Rome
 
-# 2. Add a Discord or Slack webhook, or an email account, to /etc/wpatrol/config.yaml, then try it
+# 2. Add a Discord or Slack webhook, a Telegram bot or an email account to /etc/wpatrol/config.yaml, then try it
 sudo wpatrol notify test
 
 # 3. First scan
@@ -178,7 +178,7 @@ What is removed:
 Without `--purge`, configuration and state stay on the server: wpatrol can be installed again later without configuring it again and without getting the notifications already sent once more.
 
 **Outside the server**, if the server must stop sending notifications:
-- on Discord, delete the webhook used only by that server (channel settings → Integrations → Webhooks); on Slack, remove its webhook from the Slack app (Incoming Webhooks);
+- on Discord, delete the webhook used only by that server (channel settings → Integrations → Webhooks); on Slack, remove its webhook from the Slack app (Incoming Webhooks); on Telegram, remove the bot from the chat, or revoke its token with @BotFather (`/revoke`) if it served only that server;
 - for Amazon SES with access keys, deactivate or delete the keys of the IAM user dedicated to that server;
 - if the server is gone, expect its weekly summary to stop arriving: that is normal.
 
@@ -266,7 +266,7 @@ wpatrol scan --level max    # everything
   - **maintenance**: the health of the site (`db-health`, active plugins missing on disk).
 
   The category is in the JSON output and in the events.
-- **The level is stated.** The first line of a scan names it ("Checked 12 site(s) at level 3"); notifications name it at the end, in the footer of Discord and Slack messages and in the email signature.
+- **The level is stated.** The first line of a scan names it ("Checked 12 site(s) at level 3"); notifications name it at the end, in the footer of Discord, Slack and Telegram messages and in the email signature.
 - **Below the level.** The scan says how many findings are below the level and not shown; the periodic summary gives their number. Exit codes, notifications and the summary consider only the findings shown.
 - **Events.** Events for the SIEM always contain everything, whatever the level: filter there.
 - **Checks that could not run** are shown at every level: they are gaps in coverage, not problems of the site.
@@ -665,6 +665,7 @@ With `wpatrol scan --notify` problems are sent to the channels configured in `no
 
 - **Discord**, through a webhook (`notify.discord.webhook_url`): one message with one embed per site, colored after the highest severity.
 - **Slack**, through an incoming webhook (`notify.slack.webhook_url`): one message with one attachment per site, colored the same way.
+- **Telegram**, through a bot (`notify.telegram`): the same content, with the emoji of the severity on every line.
 - **Email** over SMTP (`notify.email`) with STARTTLS (port 587), TLS (port 465) or in clear to a local relay. The message is plain text.
 - **Email through Amazon SES** (`notify.ses`), with the SES API instead of SMTP. Same content as the SMTP email.
 
@@ -683,6 +684,29 @@ notify:
 ```
 
 One app can have a webhook for every server, so that a server can be cut off by removing only its webhook. Text taken from the sites (messages, paths, site names) is escaped: it cannot mention `@channel` or users, nor become a link.
+
+### Telegram
+
+wpatrol writes to Telegram through a bot of yours, in a private chat, a group or a channel:
+
+1. in Telegram, write to [@BotFather](https://t.me/BotFather), send `/newbot` and choose a name: BotFather gives the **token** of the bot;
+2. add the bot to the group, or as an administrator to the channel; for a private chat, send it `/start`;
+3. find the **chat ID**: write a message in the group (or post in the channel), then on the server
+   ```sh
+   curl -s "https://api.telegram.org/bot<token>/getUpdates"
+   ```
+   and take the number after `"chat":{"id":` (negative for groups and channels). A public channel can be given as `@name` instead;
+4. put both in the configuration and try them with `sudo wpatrol notify test`.
+
+```yaml
+notify:
+  telegram:
+    bot_token: "123456789:AA..."
+    chat_id: "-1001234567890"
+    # thread_id: 42   # in a group with topics: the topic (message_thread_id in getUpdates)
+```
+
+Messages are in HTML, with the emoji of the severity on every line, as there are no colored boxes; long reports are split into up to five messages. Text taken from the sites is escaped, so it cannot become formatting or links. The token gives control of the bot: it never appears in errors, and the configuration with it must be readable by root only.
 
 ### Amazon SES
 
@@ -779,7 +803,7 @@ To check the configuration:
 sudo wpatrol notify test    # sends a test message to every channel
 ```
 
-If a Discord or Slack webhook cannot be reached, its URL does not appear in errors, because it contains the access token.
+If a Discord or Slack webhook or the Telegram API cannot be reached, the URL does not appear in errors, because it contains the access token.
 
 ### Heartbeat (dead man's switch)
 
@@ -889,7 +913,7 @@ internal/integrity/  official checksums of plugins and themes, references for pr
 internal/phpver/     version comparison as PHP's version_compare
 internal/findings/   findings (severity, category, levels) and checks that could not run
 internal/config/     reading and validation of the configuration file
-internal/notify/     Discord, Slack and email notifications, memory of what was sent
+internal/notify/     Discord, Slack, Telegram and email notifications, memory of what was sent
 internal/events/     JSON events for SIEMs
 internal/schedule/   systemd timers and cron for the daily scan
 internal/update/     self-update with minisign signature verification
@@ -912,7 +936,7 @@ wpatrol runs on your servers and sends data about the sites to nobody but you. I
 - **api.wordpress.org** and **downloads.wordpress.org**: checksums of the core, plugins and themes, release information. Requests contain only versions and public names (slugs) of core, plugins and themes;
 - **Wordfence Intelligence**, if you set the key: wpatrol downloads the whole feed and compares on the server, sending nothing about the sites;
 - **GitHub**: checking for and downloading new versions;
-- the **notification channels** you configure (Discord, Slack, your SMTP server, Amazon SES), which receive the problems found;
+- the **notification channels** you configure (Discord, Slack, Telegram, your SMTP server, Amazon SES), which receive the problems found;
 - the **sites themselves**, only with the optional HTTP checks;
 - the **heartbeat monitor**, if you configure one: it receives the status of the scan, the number of sites and findings and the duration, or the error.
 
