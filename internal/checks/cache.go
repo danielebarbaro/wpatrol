@@ -38,8 +38,9 @@ type fileCache struct {
 }
 
 // cacheVersion changes whenever the signatures change, so that results
-// computed with older signatures are discarded.
-const cacheVersion = "signatures-2"
+// computed with older signatures are discarded: a test fails when
+// signatures.go changes without a new value.
+const cacheVersion = "signatures-3"
 
 type cacheFile struct {
 	Version string
