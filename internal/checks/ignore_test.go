@@ -22,3 +22,17 @@ func TestIgnore(t *testing.T) {
 		t.Errorf("unexpected result: ignored %d, kept %+v", rep.Ignored, rep.Findings)
 	}
 }
+
+// In a deployed site, a pattern can name the path through current, which
+// stays the same across deployments.
+func TestIgnoreDeployedSite(t *testing.T) {
+	site := "/var/www/app/htdocs/releases/161/public"
+	rep := Report{Findings: []findings.Finding{
+		{Site: site, Path: site + "/content/plugins/x/tests/.env"},
+		{Site: site, Path: site + "/content/plugins/y/a.php"},
+	}}
+	Ignore(&rep, NormalizeIgnore([]string{"/var/www/app/htdocs/current/public/content/plugins/x/tests/.env"}))
+	if rep.Ignored != 1 || len(rep.Findings) != 1 {
+		t.Errorf("unexpected result: ignored %d, kept %+v", rep.Ignored, rep.Findings)
+	}
+}
