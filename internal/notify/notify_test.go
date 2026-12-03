@@ -452,3 +452,23 @@ func TestErrorForEverySite(t *testing.T) {
 		t.Errorf("email:\n%s", body)
 	}
 }
+
+// A deployment moves a site from releases/<n> to releases/<n+1>: its open
+// problems are neither new again nor resolved.
+func TestStateDiffAcrossDeployments(t *testing.T) {
+	st := &State{Notified: map[string]Entry{}}
+	at := func(release string) findings.Finding {
+		site := "/srv/app/releases/" + release + "/public"
+		return findings.Finding{Check: "sensitive-files", Severity: findings.Critical, Site: site, Path: site + "/.env", Message: "m"}
+	}
+	now := time.Now()
+	if ch := st.Diff([]findings.Finding{at("160")}, nil, nil, now); len(ch.New) != 1 {
+		t.Fatalf("first scan: %+v", ch)
+	}
+	if ch := st.Diff([]findings.Finding{at("161")}, nil, nil, now); !ch.Empty() {
+		t.Errorf("after a deployment nothing changed, got %+v", ch)
+	}
+	if ch := st.Diff(nil, nil, nil, now); ch.Resolved != 1 {
+		t.Errorf("fixed problem: %+v", ch)
+	}
+}
