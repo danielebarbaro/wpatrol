@@ -135,8 +135,8 @@ func (s Slack) payloads(m Message) []slackPayload {
 			"This channel will receive wpatrol alerts from *"+slackEscape(m.Server)+"*.")
 	}
 	if u := m.Update; u != nil {
-		return single("⬆️", "wpatrol "+u.Latest+" is available", slackColorWarning,
-			"*"+slackEscape(m.Server)+"* runs "+slackEscape(u.Installed)+". Update with:\n`sudo wpatrol self-update`")
+		icon, title, text, t := updateText(m, *u, slackMarkup)
+		return single(icon, title, slackColor(t), text)
 	}
 	if sum := m.Summary; sum != nil {
 		status, t, text := summaryText(m, *sum, slackMarkup)

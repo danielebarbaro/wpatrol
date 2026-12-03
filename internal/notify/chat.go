@@ -134,6 +134,26 @@ func summaryText(m Message, sum Summary, mk markup) (status string, t tone, text
 	return status, t, b.String()
 }
 
+// updateText renders an update notice.
+func updateText(m Message, u Update, mk markup) (icon, title, text string, t tone) {
+	server := mk.bold(mk.escape(m.Server))
+	switch {
+	case u.Done:
+		return "✅", "wpatrol updated to " + u.Latest, server + " was updated automatically from " + mk.escape(u.Installed) +
+			" to " + mk.escape(u.Latest) + ". If something is wrong:\n" + mk.code("sudo wpatrol self-update --rollback"), toneOK
+	case u.Failed != "":
+		return "❌", "Automatic update to wpatrol " + u.Latest + " failed", server + " still runs " + mk.escape(u.Installed) +
+			": " + mk.escape(u.Failed) + "\nIt is tried again every day; to install it by hand:\n" + mk.code("sudo wpatrol self-update"), severityTone(findings.High)
+	}
+	text = server + " runs " + mk.escape(u.Installed) + ". "
+	if u.Manual != "" {
+		text += "Not installed automatically (update.auto: " + mk.escape(u.Manual) + "): read the release notes, then update with:\n"
+	} else {
+		text += "Update with:\n"
+	}
+	return "⬆️", "wpatrol " + u.Latest + " is available", text + mk.code("sudo wpatrol self-update"), toneWarning
+}
+
 // headlineIcon is the emoji in front of a report of changes.
 func headlineIcon(m Message) string {
 	switch {

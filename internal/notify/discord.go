@@ -103,12 +103,13 @@ func (d Discord) payloads(m Message) []discordPayload {
 		return []discordPayload{p}
 	}
 	if u := m.Update; u != nil {
+		icon, title, text, t := updateText(m, *u, discordMarkup)
 		p := newPayload()
-		p.Content = "⬆️ **wpatrol** · " + escapeMarkdown(m.Headline())
+		p.Content = icon + " **wpatrol** · " + escapeMarkdown(m.Headline())
 		p.Embeds = []discordEmbed{{
-			Title:       "wpatrol " + u.Latest + " is available",
-			Description: "**" + escapeMarkdown(m.Server) + "** runs " + u.Installed + ". Update with:\n`sudo wpatrol self-update`",
-			Color:       discordColorWarning,
+			Title:       truncateUTF16(title, discordMaxTitle),
+			Description: truncateUTF16(text, discordMaxDescription),
+			Color:       discordColor(t),
 			Footer:      footer,
 		}}
 		return []discordPayload{p}
