@@ -19,6 +19,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/encodia/wpatrol/internal/findings"
+	"github.com/encodia/wpatrol/internal/update"
 )
 
 // DefaultPath is where the configuration is read from when --config is not
@@ -90,6 +91,8 @@ type Config struct {
 	Skip []Skip `yaml:"skip"`
 	// Heartbeat tells an external monitor that the scheduled scans run.
 	Heartbeat *Heartbeat `yaml:"heartbeat"`
+	// Update configures the automatic installation of new releases.
+	Update Update `yaml:"update"`
 
 	// Path is the file the configuration was read from ("" when none exists).
 	Path string `yaml:"-"`
@@ -135,6 +138,28 @@ type Skip struct {
 var CheckIDs = []string{
 	"core-integrity", "uploads-php", "content-malware", "plugin-integrity", "outdated", "sensitive-files",
 	"permissions", "hardening", "admin-users", "database", "db-health", "vulnerabilities", "http",
+}
+
+// Update says which new releases the daily update job installs by itself
+// (wpatrol self-update --auto, installed by wpatrol schedule install).
+type Update struct {
+	// Auto is off (default), patch, minor or all.
+	Auto string `yaml:"auto"`
+	// Delay is how long a release must have been published before it is
+	// installed: 0, 12h, 2d (default 2d).
+	Delay string `yaml:"delay"`
+}
+
+// UpdatePolicy returns the parsed update.auto.
+func (c *Config) UpdatePolicy() update.Policy {
+	p, _ := update.ParsePolicy(c.Update.Auto)
+	return p
+}
+
+// UpdateDelay returns the parsed update.delay.
+func (c *Config) UpdateDelay() time.Duration {
+	d, _ := update.ParseDelay(c.Update.Delay)
+	return d
 }
 
 // Heartbeat is requested after every scan with --notify (the scheduled
@@ -372,6 +397,12 @@ func (c *Config) validate() error {
 			return errors.New("notify.discord.webhook_url must be an https:// URL")
 		}
 	}
+	if _, err := update.ParsePolicy(c.Update.Auto); err != nil {
+		return fmt.Errorf("update.auto: %w", err)
+	}
+	if _, err := update.ParseDelay(c.Update.Delay); err != nil {
+		return fmt.Errorf("update.delay: %w", err)
+	}
 	if h := c.Heartbeat; h != nil {
 		for _, f := range []struct{ name, value string }{{"url", h.URL}, {"fail_url", h.FailURL}} {
 			if f.value == "" && f.name == "fail_url" {
@@ -608,6 +639,19 @@ notify:
 #   file: ` + DefaultEventsFile() + `
 #   # Also send the events to syslog/journald (tag wpatrol).
 #   syslog: false
+
+# Automatic updates: the daily update job (installed by wpatrol schedule
+# install) installs new signed releases by itself. The new binary is tried
+# with this configuration before it replaces the old one, and every update
+# (or failure) is notified. auto: off (default); patch: fixes only, e.g.
+# 0.12.2 -> 0.12.3; minor: also 0.12 -> 0.13 (before 1.0 these may change
+# the configuration); all: also major versions. Releases are installed only
+# once they have been published for delay (default 2d; 0 = at the first run
+# after the release). Releases not covered are notified, as with
+# update_check.
+# update:
+#   auto: patch
+#   delay: 2d
 
 # Dead man's switch: after every scheduled scan, request a URL of a
 # monitor, which raises an alert when it stops hearing from this server

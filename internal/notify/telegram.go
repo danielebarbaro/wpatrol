@@ -98,8 +98,8 @@ func telegramTexts(m Message) []string {
 		return single("✅", "Notifications are working", "This chat will receive wpatrol alerts from "+bold(esc(m.Server))+".")
 	}
 	if u := m.Update; u != nil {
-		return single("⬆️", "wpatrol "+u.Latest+" is available",
-			bold(esc(m.Server))+" runs "+esc(u.Installed)+". Update with:\n<code>sudo wpatrol self-update</code>")
+		icon, title, text, _ := updateText(m, *u, telegramMarkup)
+		return single(icon, title, text)
 	}
 	if sum := m.Summary; sum != nil {
 		status, _, text := summaryText(m, *sum, telegramMarkup)

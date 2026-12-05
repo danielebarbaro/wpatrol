@@ -4,11 +4,14 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/encodia/wpatrol/internal/config"
 	"github.com/encodia/wpatrol/internal/heartbeat"
+	"github.com/encodia/wpatrol/internal/schedule"
+	"github.com/encodia/wpatrol/internal/update"
 )
 
 func newConfigCmd() *cobra.Command {
@@ -95,10 +98,28 @@ func newConfigCmd() *cobra.Command {
 				}
 			}
 			fmt.Fprintf(w, "  heartbeat:     %s\n", hb)
+			upd := "off"
+			if p := cfg.UpdatePolicy(); p != update.Off {
+				upd = fmt.Sprintf("%s, releases published at least %s ago", p, formatDelay(cfg.UpdateDelay()))
+				if !schedule.UpdateJobInstalled("", config.UserMode()) {
+					upd += " " + out.warn("(the daily update job is not installed: run `wpatrol schedule install`)")
+				}
+			}
+			fmt.Fprintf(w, "  auto update:   %s\n", upd)
 			return nil
 		},
 	})
 	return cmd
+}
+
+func formatDelay(d time.Duration) string {
+	switch {
+	case d == 0:
+		return "0"
+	case d%(24*time.Hour) == 0:
+		return fmt.Sprintf("%dd", d/(24*time.Hour))
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(d.String(), "0s"), "0m")
 }
 
 func hostOf(raw string) string {

@@ -120,6 +120,29 @@ sudo wpatrol self-update --version v0.2.0
 
 Ogni aggiornamento verifica la **firma minisign** di `checksums.txt` con la chiave pubblica incorporata nel binario, poi il checksum del binario. Una release non firmata con la chiave di wpatrol viene rifiutata, anche se qualcuno riuscisse a pubblicarla al posto giusto. La sostituzione è atomica e la versione precedente resta in `/usr/local/bin/wpatrol.prev`.
 
+**Aggiornamenti automatici.** Con `update.auto` un job giornaliero installa da solo le nuove release:
+
+```yaml
+update:
+  auto: patch   # off (predefinito), patch, minor o all
+  delay: 2d     # solo release pubblicate da almeno questo tempo (0, 12h, 2d…)
+```
+
+| `auto` | Installa da solo | Esempio |
+|---|---|---|
+| `off` | niente (predefinito) | |
+| `patch` | le correzioni della versione installata | 0.12.2 → 0.12.3 |
+| `minor` | le nuove versioni con lo stesso primo numero; prima della 1.0 possono cambiare configurazione o comportamento | 0.12 → 0.13, 1.2 → 1.3 |
+| `all` | ogni nuova versione, comprese le major | 1.4 → 2.0 |
+
+- **Quando.** Il job gira una volta al giorno, tra le 03:00 e le 04:59 ora del server, a un minuto diverso per ogni server (lo installa `wpatrol schedule install`, che mostra l'orario). Una release viene installata alla prima esecuzione dopo che è stata pubblicata da almeno `delay`: con `0`, entro un giorno.
+- **Cosa controlla.** La solita firma e il checksum, poi il nuovo binario viene provato su questo server: deve partire e accettare la configurazione (`config check`). Se non succede, non viene sostituito nulla e l'errore viene notificato.
+- **Cosa notifica.** Ogni aggiornamento ("aggiornato da 0.12.2 a 0.12.3") e ogni errore, una volta per release. Una release che `auto` non copre viene annunciata come disponibile, come con `update_check`, specificando che va installata a mano: leggine le note, poi `sudo wpatrol self-update`.
+- **Perché un job a parte.** La scansione non può scrivere il binario (filesystem in sola lettura), quindi una scansione influenzata da un sito compromesso non può sostituirlo; il job di aggiornamento può scrivere solo la cartella del binario. Una release le cui scansioni falliscono può comunque essere sostituita dalla successiva.
+- `delay` dà il tempo di accorgersi di una release difettosa, o di una chiave di firma rubata, prima che arrivi su tutti i server. Finché `auto` è `off` non succede nulla, quindi il job viene sempre installato: attivare o disattivare gli aggiornamenti è solo una modifica della configurazione. `wpatrol config check` mostra l'impostazione.
+- Senza root il job è una riga del tuo crontab e aggiorna `~/.local/bin/wpatrol`.
+- Il primo aggiornamento automatico richiede una versione che li preveda, installata a mano (`sudo wpatrol self-update`, poi `sudo wpatrol schedule install`): una release che non conosce `update` nella configurazione la rifiuta, e il job di aggiornamento se ne accorge.
+
 **Verificare una release da sé.** Oltre alla firma minisign, ogni file di una release ha un'**attestazione di provenienza**, che dimostra che è stato compilato dal workflow di release di questo repository a partire dal commit del tag, e ogni binario ha uno **SBOM** CycloneDX (`wpatrol_linux_amd64.cdx.json`) con i moduli compilati al suo interno. L'attestazione è pubblicata anche come file della release (`wpatrol.intoto.jsonl`):
 
 ```zsh
@@ -136,9 +159,10 @@ sudo wpatrol schedule status    # prossime esecuzioni ed esito dell'ultima
 sudo wpatrol schedule remove
 journalctl -u wpatrol           # log delle scansioni (systemd)
 journalctl -u wpatrol-feed      # log degli aggiornamenti del feed
+journalctl -u wpatrol-update    # log degli aggiornamenti automatici
 ```
 
-Con systemd vengono installati `wpatrol.service` e `wpatrol.timer`, più `wpatrol-feed.service` e `wpatrol-feed.timer` per l'aggiornamento orario del feed delle vulnerabilità (vedi [Vulnerabilità note](#vulnerabilità-note)). Rilanciando `wpatrol schedule install` senza `--times` e `--timezone` gli orari già installati restano quelli. Il servizio della scansione esegue `wpatrol scan --notify` facendo il possibile per non disturbare i siti:
+Con systemd vengono installati `wpatrol.service` e `wpatrol.timer`, più `wpatrol-feed.service` e `wpatrol-feed.timer` per l'aggiornamento orario del feed delle vulnerabilità (vedi [Vulnerabilità note](#vulnerabilità-note)) e `wpatrol-update.service` e `wpatrol-update.timer` per gli aggiornamenti automatici, che non fanno nulla se `update.auto` non è impostato (vedi [Aggiornamento](#aggiornamento)). Rilanciando `wpatrol schedule install` senza `--times` e `--timezone` gli orari già installati restano quelli. Il servizio della scansione esegue `wpatrol scan --notify` facendo il possibile per non disturbare i siti:
 - priorità minima di CPU e disco (`Nice=19`, I/O in classe idle), al massimo mezzo core (`CPUQuota=50%`) e 512 MB di memoria;
 - filesystem in sola lettura tranne `/var/lib/wpatrol`, nessun privilegio oltre alla lettura dei file;
 - se il server era spento all'orario previsto, la scansione parte all'avvio successivo.
@@ -657,6 +681,8 @@ Le opzioni, tutte facoltative:
 | `http.enabled` | `false` | Attiva i controlli HTTP: vedi [Controlli HTTP](#controlli-http-opzionali) |
 | `http.connect_to` | indirizzo del DNS | Manda le richieste HTTP a questo indirizzo (per esempio `127.0.0.1`, senza porta), mantenendo il nome del sito per TLS e `Host` |
 | `http.probes` | `false` | Aggiunge le prove su XML-RPC e sull'elenco degli utenti, che fail2ban e i plugin firewall scambiano per un attacco |
+| `update.auto` | `off` | Release installate dal job giornaliero di aggiornamento: `off`, `patch`, `minor`, `all` (vedi [Aggiornamento](#aggiornamento)) |
+| `update.delay` | `2d` | Da quanto una release deve essere pubblicata prima di essere installata automaticamente |
 
 `wpatrol config example` stampa il file completo e commentato; `wpatrol config check` mostra le impostazioni in uso, controlli HTTP compresi.
 

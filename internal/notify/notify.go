@@ -11,6 +11,7 @@ import (
 	"github.com/encodia/wpatrol/internal/checks"
 	"github.com/encodia/wpatrol/internal/config"
 	"github.com/encodia/wpatrol/internal/findings"
+	"github.com/encodia/wpatrol/internal/update"
 	"github.com/encodia/wpatrol/internal/version"
 )
 
@@ -110,8 +111,11 @@ func Report(ctx context.Context, cfg *config.Config, rep checks.Report, channels
 		msgs = append(msgs, m)
 	}
 
+	// A release the update job will install is announced by the job when
+	// it does: not as available.
+	policy := cfg.UpdatePolicy()
 	updateDue := (cfg.Notify.UpdateCheck == nil || *cfg.Notify.UpdateCheck) && info.Latest != "" &&
-		newer(info.Latest, version.Version) && st.UpdateNotified != info.Latest
+		newer(info.Latest, version.Version) && st.UpdateNotified != info.Latest && !policy.Allows(version.Version, info.Latest)
 	summaryDue := info.ForceSummary || SummaryDue(cfg, st.LastSummary, info.Now)
 	switch {
 	case summaryDue:
@@ -128,6 +132,9 @@ func Report(ctx context.Context, cfg *config.Config, rep checks.Report, channels
 	case updateDue:
 		m := base
 		m.Update = &Update{Installed: version.Version, Latest: info.Latest}
+		if policy != update.Off {
+			m.Update.Manual = string(policy)
+		}
 		msgs = append(msgs, m)
 	}
 
@@ -180,6 +187,19 @@ func SummaryDue(cfg *config.Config, last, now time.Time) bool {
 		return false
 	}
 	return last.Before(start)
+}
+
+// SendUpdate notifies what the update job did (u.Done or u.Failed) to every
+// channel; it returns the errors of the channels that failed.
+func SendUpdate(ctx context.Context, cfg *config.Config, channels []Notifier, u Update) error {
+	msg := Message{Server: cfg.ServerName, Version: version.Version, Update: &u}
+	var errs []error
+	for _, ch := range channels {
+		if err := ch.Send(ctx, msg); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Test sends a test message to every channel and returns one error per

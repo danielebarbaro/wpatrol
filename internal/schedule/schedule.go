@@ -39,6 +39,9 @@ type Options struct {
 	Output string
 	// FeedMinute is the minute of the hourly feed refresh (see FeedMinute).
 	FeedMinute int
+	// UpdateHour and UpdateMinute are the time of the daily update job
+	// (see UpdateTime).
+	UpdateHour, UpdateMinute int
 }
 
 // Runner runs a system command (systemctl); replaced in tests.
@@ -173,6 +176,8 @@ func CronEntry(o Options, logger string) string {
 	}
 	b.WriteString("# Vulnerability feed, refreshed hourly at this server's minute (downloads at most once a day).\n")
 	fmt.Fprintf(&b, "%d * * * * root nice -n 19 %s %s %s\n", o.FeedMinute, o.Binary, FeedCommand, sink)
+	b.WriteString("# New releases allowed by update.auto, daily at this server's time (nothing happens while it is off).\n")
+	fmt.Fprintf(&b, "%d %d * * * root nice -n 19 %s %s %s\n", o.UpdateMinute, o.UpdateHour, o.Binary, UpdateCommand, sink)
 	return b.String()
 }
 
@@ -202,9 +207,10 @@ func Install(o Options, run Runner) (Result, error) {
 	}
 	if HasSystemd(o.Root) {
 		files := map[string]string{serviceFile: ServiceUnit(o), timerFile: TimerUnit(o),
-			feedServiceFile: FeedServiceUnit(o), feedTimerFile: FeedTimerUnit(o)}
+			feedServiceFile: FeedServiceUnit(o), feedTimerFile: FeedTimerUnit(o),
+			updateServiceFile: UpdateServiceUnit(o), updateTimerFile: UpdateTimerUnit(o)}
 		res := Result{Backend: "systemd"}
-		for _, p := range []string{serviceFile, timerFile, feedServiceFile, feedTimerFile} {
+		for _, p := range []string{serviceFile, timerFile, feedServiceFile, feedTimerFile, updateServiceFile, updateTimerFile} {
 			full := filepath.Join(o.Root, p)
 			if err := writeFile(full, files[p], 0o644); err != nil {
 				return res, err
@@ -216,7 +222,7 @@ func Install(o Options, run Runner) (Result, error) {
 		}
 		// Remove a cron entry left by an earlier install without systemd.
 		os.Remove(filepath.Join(o.Root, cronFile))
-		return res, run("systemctl", "enable", "--now", "wpatrol.timer", feedTimer)
+		return res, run("systemctl", "enable", "--now", "wpatrol.timer", feedTimer, updateTimer)
 	}
 
 	dir := filepath.Join(o.Root, filepath.Dir(cronFile))
@@ -232,7 +238,8 @@ func Install(o Options, run Runner) (Result, error) {
 
 // dropInDirs hold overrides made with `systemctl edit` (for example a
 // higher MemoryMax): they belong to the units and go with them.
-var dropInDirs = []string{serviceFile + ".d", timerFile + ".d", feedServiceFile + ".d", feedTimerFile + ".d"}
+var dropInDirs = []string{serviceFile + ".d", timerFile + ".d", feedServiceFile + ".d", feedTimerFile + ".d",
+	updateServiceFile + ".d", updateTimerFile + ".d"}
 
 // Remove deactivates and deletes the schedule; it returns the files removed.
 func Remove(root string, run Runner) ([]string, error) {
@@ -249,8 +256,12 @@ func Remove(root string, run Runner) ([]string, error) {
 			run("systemctl", "disable", "--now", feedTimer)
 			run("systemctl", "stop", "wpatrol-feed.service")
 		}
+		if _, err := os.Stat(filepath.Join(root, updateTimerFile)); err == nil {
+			run("systemctl", "disable", "--now", updateTimer)
+			run("systemctl", "stop", "wpatrol-update.service")
+		}
 	}
-	for _, p := range []string{timerFile, serviceFile, feedTimerFile, feedServiceFile, cronFile} {
+	for _, p := range []string{timerFile, serviceFile, feedTimerFile, feedServiceFile, updateTimerFile, updateServiceFile, cronFile} {
 		full := filepath.Join(root, p)
 		err := os.Remove(full)
 		switch {
@@ -276,7 +287,8 @@ func Remove(root string, run Runner) ([]string, error) {
 		}
 		// Forget a failed last run, which monitoring (node_exporter's systemd
 		// collector, for one) would otherwise keep reporting.
-		run("systemctl", "reset-failed", "wpatrol.service", "wpatrol.timer", "wpatrol-feed.service", feedTimer)
+		run("systemctl", "reset-failed", "wpatrol.service", "wpatrol.timer", "wpatrol-feed.service", feedTimer,
+			"wpatrol-update.service", updateTimer)
 	}
 	return removed, nil
 }
@@ -284,7 +296,7 @@ func Remove(root string, run Runner) ([]string, error) {
 // Installed returns the schedule files present.
 func Installed(root string) []string {
 	var out []string
-	for _, p := range []string{serviceFile, timerFile, feedServiceFile, feedTimerFile, cronFile} {
+	for _, p := range []string{serviceFile, timerFile, feedServiceFile, feedTimerFile, updateServiceFile, updateTimerFile, cronFile} {
 		full := filepath.Join(root, p)
 		if _, err := os.Stat(full); err == nil {
 			out = append(out, full)
