@@ -145,3 +145,12 @@ heartbeat:
 		t.Errorf("unexpected heartbeats:\n%s", strings.Join(beats, "\n"))
 	}
 }
+
+func TestScanSeverityFlag(t *testing.T) {
+	if _, err := run(t, "scan", "--root", t.TempDir(), "--severity", "urgent"); err == nil || !strings.Contains(err.Error(), "--severity") {
+		t.Errorf("an unknown severity must be an error: %v", err)
+	}
+	if _, err := run(t, "scan", "--root", t.TempDir(), "--severity", "critical"); err != nil {
+		t.Errorf("valid severity: %v", err)
+	}
+}

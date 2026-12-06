@@ -36,3 +36,19 @@ func TestIgnoreDeployedSite(t *testing.T) {
 		t.Errorf("unexpected result: ignored %d, kept %+v", rep.Ignored, rep.Findings)
 	}
 }
+
+func TestWithSeverity(t *testing.T) {
+	rep := Report{Level: 3, Findings: []findings.Finding{
+		{Severity: findings.Critical, Path: "/a"}, {Severity: findings.High, Path: "/b"}, {Severity: findings.Medium, Path: "/c"},
+	}}
+	high := WithSeverity(rep, findings.High)
+	if len(high.Findings) != 2 || high.BelowSeverity != 1 || high.MinSeverity != "high" {
+		t.Errorf("high: %+v", high)
+	}
+	if len(rep.Findings) != 3 || rep.BelowSeverity != 0 {
+		t.Errorf("the report itself must not change: %+v", rep)
+	}
+	if crit := WithSeverity(rep, findings.Critical); len(crit.Findings) != 1 || crit.Findings[0].Path != "/a" {
+		t.Errorf("critical: %+v", crit)
+	}
+}

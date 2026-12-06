@@ -106,6 +106,11 @@ type Report struct {
 	// BelowLevel counts the findings it hides.
 	Level      int `json:"level,omitempty"`
 	BelowLevel int `json:"below_level,omitempty"`
+	// MinSeverity is the lowest severity shown by scan --severity ("":
+	// all), and BelowSeverity counts the findings it hides. Only the
+	// output of the scan is filtered: notifications and events are not.
+	MinSeverity   string `json:"min_severity,omitempty"`
+	BelowSeverity int    `json:"below_severity,omitempty"`
 }
 
 // Preparer is a check that needs something shared by all sites (a feed to
