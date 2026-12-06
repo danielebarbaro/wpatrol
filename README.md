@@ -283,7 +283,7 @@ When the output does not go to a terminal (systemd log, cron, pipe, file), wpatr
 | Code | Meaning |
 |---|---|
 | 0 | Scan completed, nothing to report |
-| 1 | Scan completed, problems reported at the chosen level |
+| 1 | Scan completed, problems reported at the chosen level (and severity, with `--severity`) |
 | 2 | No problem found but some checks could not run, notifications failed, or wpatrol failed |
 
 ### Levels
@@ -305,6 +305,12 @@ level: 3
 ```sh
 wpatrol scan --level 1      # only signs of an attack
 wpatrol scan --level max    # everything
+```
+
+**Only some severities on screen.** `--severity` shows only the findings of a severity or higher, among those of the level: `--severity critical` only the critical ones, `--severity high` high and critical. It filters the output (text and JSON) and the exit code, not notifications and events; checks that could not run are always shown.
+
+```sh
+sudo wpatrol scan --severity critical
 ```
 
 - **Categories.** Every finding has a category, which with the severity decides the level:

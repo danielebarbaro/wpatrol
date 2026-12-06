@@ -283,7 +283,7 @@ Quando l'output non va a un terminale (log di systemd, cron, pipe, file) wpatrol
 | Codice | Significato |
 |---|---|
 | 0 | Scansione completata, niente da segnalare |
-| 1 | Scansione completata, problemi segnalati al livello scelto |
+| 1 | Scansione completata, problemi segnalati al livello scelto (e alla gravità, con `--severity`) |
 | 2 | Nessun problema trovato ma alcuni controlli non sono stati eseguiti, invio delle notifiche fallito, oppure errore di wpatrol |
 
 ### Livelli
@@ -305,6 +305,12 @@ level: 3
 ```zsh
 wpatrol scan --level 1      # solo i segni di un attacco
 wpatrol scan --level max    # tutto
+```
+
+**Solo alcune gravità a video.** `--severity` mostra solo le segnalazioni di una gravità o superiore, tra quelle del livello: `--severity critical` solo le critical, `--severity high` high e critical. Filtra l'output (testo e JSON) e il codice di uscita, non le notifiche e gli eventi; i controlli che non hanno potuto girare vengono sempre mostrati.
+
+```zsh
+sudo wpatrol scan --severity critical
 ```
 
 - **Categorie.** Ogni segnalazione ha una categoria, che insieme alla gravità decide il livello:
