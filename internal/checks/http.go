@@ -176,13 +176,13 @@ func (h *HTTPCheck) Review(ctx context.Context, site discovery.Site, earlier []f
 
 	// Make sure the address serves this installation: otherwise "not
 	// served" would mean nothing (the domain may point to another server).
-	switch ok, protected, err := h.sameSite(ctx, site, base); {
+	switch ok, protected, why, err := h.sameSite(ctx, site, base); {
 	case protected:
 		return earlier, nil // behind a password: nothing is public
 	case err != nil:
 		return earlier, err
 	case !ok:
-		return earlier, fmt.Errorf("%s does not serve this installation (its theme stylesheets differ or cannot be downloaded): HTTP checks skipped", base)
+		return earlier, fmt.Errorf("%s does not serve this installation (%s): HTTP checks skipped", base, why)
 	}
 
 	out := make([]findings.Finding, 0, len(earlier)+4)
@@ -415,15 +415,16 @@ func join(base *url.URL, rel string) string {
 
 // sameSite downloads the stylesheet of up to three themes and compares it
 // with the file. protected is set when the site asks for a password.
-func (h *HTTPCheck) sameSite(ctx context.Context, site discovery.Site, base *url.URL) (ok, protected bool, err error) {
+func (h *HTTPCheck) sameSite(ctx context.Context, site discovery.Site, base *url.URL) (ok, protected bool, why string, err error) {
 	if site.ContentDir == "" {
-		return false, false, errors.New("content directory unknown: HTTP checks skipped")
+		return false, false, "", errors.New("content directory unknown: HTTP checks skipped")
 	}
 	sheets, _ := filepath.Glob(filepath.Join(site.ContentDir, "themes", "*", "style.css"))
 	if len(sheets) > 3 {
 		sheets = sheets[:3]
 	}
 	var lastErr error
+	why = "no theme stylesheet to compare"
 	for _, s := range sheets {
 		local, err := readStart(s, 1024)
 		if err != nil || len(local) == 0 {
@@ -439,15 +440,34 @@ func (h *HTTPCheck) sameSite(ctx context.Context, site discovery.Site, base *url
 			continue
 		}
 		if a.status == http.StatusUnauthorized {
-			return false, true, nil
+			return false, true, "", nil
 		}
 		if (a.status == http.StatusOK || a.status == http.StatusPartialContent) && len(a.body) > 0 &&
 			bytes.HasPrefix(a.body, local[:min(len(local), len(a.body))]) {
-			return true, false, nil
+			return true, false, "", nil
 		}
+		why = mismatchReason(base, u, a)
 	}
 	if lastErr != nil {
-		return false, false, fmt.Errorf("%s cannot be reached: %w", base, lastErr)
+		return false, false, "", fmt.Errorf("%s cannot be reached: %w", base, lastErr)
 	}
-	return false, false, nil
+	return false, false, why, nil
+}
+
+// mismatchReason says why the stylesheet at u did not match the file on
+// disk. A redirect from http:// to the same address in https:// means that
+// the site is served in https while WordPress keeps http:// as its address.
+func mismatchReason(base *url.URL, u string, a httpAnswer) string {
+	switch {
+	case a.status >= 300 && a.status < 400:
+		why := fmt.Sprintf("%s answered %d to %s", u, a.status, a.location)
+		if to, err := url.Parse(a.location); err == nil && base.Scheme == "http" && to.Scheme == "https" &&
+			strings.EqualFold(to.Hostname(), base.Hostname()) && to.Path == strings.TrimPrefix(u, base.Scheme+"://"+base.Host) {
+			why += "; the site address in WordPress (home, Settings → General) is http://, but the site is served in https: update it to https://"
+		}
+		return why
+	case a.status != http.StatusOK && a.status != http.StatusPartialContent:
+		return fmt.Sprintf("%s answered %d", u, a.status)
+	}
+	return u + " differs from the file on disk"
 }
